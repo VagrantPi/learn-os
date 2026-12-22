@@ -19,7 +19,7 @@
 | 8 驅動/VFS/FAT | `myos/` tag `m08` | `make test` 9 項 PASS(`ls`、讀 `hello.txt`、跨 4 叢集的 `numbers.txt` 與原檔逐行一致、EL0 用 open/read 讀檔);映像放 `.data` 的反向實驗實測 | FAT 骨架補完(檔名比對、根目錄叢集鏈、LFN/刪除項判斷、起始叢集高位)、`le16/le32`、**映像放 `.data` 使 EL0 無法執行**、macOS 工具安裝、補 `vfs.c` 與 open/read syscall | ✅ | ✅ 完成 |
 | 9 Shell | `myos/` tag `m09` | `make test` 11 項 PASS(自動打字:help/ls/cat/meminfo/uptime/ps/echo/未知指令/退格);非 icount 模式互動亦實測 | 補 `page_free_count`/`sched_dump`/`streq`、`cat` 改用 VFS、`%-8s` 不支援、拿掉 `tick!` 輸出、驗收輸出改為實測 | ✅ | ✅ 完成 |
 | 10 延伸 | `myos/` tag `m10`(framebuffer 方向) | `make test`:序列埠 12 項 + QEMU `screendump` 逐像素比對 3 項 PASS;捲動(100 行 > 96 列)實測 | 補字型 `font8x8`(Public Domain)、fbcon 捲動/背景/`getc`、`make run-gui`、新增 `tools/qemu-screendump.sh` 與 `tools/fb-check.py`、作業 10-2 調整 | ✅ | ✅ 完成 |
-| 11 Contributor | | | | | ⬜ |
+| 11 Contributor | 無 `myos/` 變更;`examples/11-rust-hello/`、`tools/patch-demo.sh`、`tools/lkm-rust/` | patch 流程(format-patch、checkpatch 0 errors、get_maintainer、缺 Signed-off-by 被擋)實測;Rust 模組在 Ubuntu 24.04 Linux 6.8 編譯並於 QEMU x86_64 載入/卸載實測 | `amba-pl011.c` 路徑、Rust 建置條件(amd64、同一份 rustc、`//!`)、新版 `authors`、checkpatch 需在根目錄、DCO 用語 | ✅ | ✅ 完成 |
 
 ## 驗證環境
 
@@ -39,3 +39,5 @@ macOS(Apple Silicon)、Apple clang 16、Homebrew LLD 23、QEMU 11.2(`-M raspi3b`
 - 模組 8:原文 FAT 程式只是骨架(沒有檔名比對,會永遠讀到第一個檔案)。`llvm-objcopy -I binary` 把 4MB 映像放進 `.data`,會把模組 7 的使用者區推出 L3 細切的第一個 2MB,EL0 程式 `EC=0x20`(實測),改用 `--rename-section` 放到 `.ramdisk`。macOS 需 `brew install dosfstools mtools`。
 - 模組 9:原文用到的 `page_free_count`、`sched_dump`、`fat32_read_file`、`streq` 前面模組都沒有(連結失敗);`help` 的 `%-8s` 我們的 kprintf 不支援;模組 4 的 `tick!` 會切斷輸入。`make test` 透過 `INPUT` 自動打字驗證。
 - 模組 10:選 framebuffer 方向。原文用到 `font8x8` 但未提供(連結失敗),改用 dhepper/font8x8(Public Domain)。fbcon 沒捲動會寫出 framebuffer 外(QEMU 不報錯,實測)。畫面驗證用 QEMU monitor `screendump` 擷取後逐像素比對。
+- 模組 11:無 OS 程式碼,改為實測教材裡的指令。Rust 模組只能在 amd64 Ubuntu 核心上做(arm64 沒開 `CONFIG_RUST`),且 rustup 的官方 rustc 1.75.0 與 Ubuntu 自編的 1.75.0 不相容(E0514),須用 Ubuntu 的 `rustc` 套件。patch 演練使用假作者,未寄出任何東西。
+- **全部 12 個模組(0～11)完成。**

@@ -39,7 +39,7 @@ Linux 有三千多萬行。沒人「讀完」它 —— 高手都是**用工具�
   ```
 - **`git log` / `git blame`**:看一段程式碼**為什麼**變成這樣、誰在哪個 commit 改的、commit 訊息怎麼解釋。
   ```bash
-  git log --oneline drivers/tty/serial/pl011.c   # 這個檔的修改史
+  git log --oneline drivers/tty/serial/amba-pl011.c   # 這個檔的修改史(PL011 驅動的檔名是 amba-pl011.c)
   git blame -L 100,120 <file>                     # 這 20 行各是誰、哪個 commit
   ```
 - **`Documentation/`**:kernel 自帶大量說明文件。碰到子系統先讀它的 doc。
@@ -51,6 +51,7 @@ sys_write (fs/read_write.c)          ← 你的 sys_write(模組 7)
   → vfs_write (fs/read_write.c)      ← 你的 vfs(模組 8)
     → tty_write / ...                ← 你的 char_device(模組 2)
       → pl011 driver 送字元          ← 你的 uart_send(模組 2)!
+                                       (drivers/tty/serial/amba-pl011.c)
 ```
 **你這學期做的每一層,在真 Linux 都走過了。** 這條鏈你追得動,代表你真的「看得懂 Linux」了。
 
@@ -69,7 +70,7 @@ sys_write (fs/read_write.c)          ← 你的 sys_write(模組 7)
 
   Signed-off-by: Your Name <you@example.com>
   ```
-  `Signed-off-by`(用 `git commit -s` 自動加)是 kernel 要求的「開發者origin證明」。
+  `Signed-off-by`(用 `git commit -s` 自動加)是 kernel 要求的 DCO(Developer Certificate of Origin,開發者來源證明):你聲明自己有權以該授權提交這段程式碼。
 
 ### 分支與 rebase
 ```bash
@@ -100,7 +101,24 @@ git format-patch -1        # 產生 0001-*.patch
 # 4) 用 git send-email 寄出(需先設定 SMTP)
 git send-email --to=<maintainer> --cc=<list> 0001-*.patch
 ```
+- `checkpatch.pl` 和 `get_maintainer.pl` 都要在**核心原始碼的根目錄**執行,否則會說 `Must be run from the top-level dir. of a kernel tree`。
 - 之後在 list 上會收到 review 意見,依意見改、寄 v2、v3……
+
+**先在本機演練一次(不會寄出任何東西)**:`tools/patch-demo.sh` 會稀疏 clone Linux(約 30MB)、在 `amba-pl011.c` 改一行註解、`commit -s`、`format-patch`、跑 `checkpatch.pl --strict` 與 `get_maintainer.pl`。實測輸出:
+```
+total: 0 errors, 0 warnings, 0 checks, 8 lines checked
+... has no obvious style problems and is ready for submission.
+Russell King <linux@armlinux.org.uk> (maintainer:ARM PRIMECELL UART PL010 AND PL011 DRIVERS)
+Greg Kroah-Hartman <gregkh@linuxfoundation.org> (maintainer:TTY LAYER AND SERIAL DRIVERS)
+...
+linux-serial@vger.kernel.org (open list:TTY LAYER AND SERIAL DRIVERS)
+```
+如果 commit 沒加 `-s`、訊息只寫一句 `fixed stuff`,checkpatch 會直接擋下:
+```
+WARNING: Missing commit description - Add an appropriate one
+ERROR: Missing Signed-off-by: line(s)
+```
+> 演練用的是假的作者 `student@example.com`。真的要送出時,請用你自己的名字與信箱,而且**先確認這個改動真的有價值**:只為了練習而寄給維護者的 patch 會浪費他們的時間。
 - **禮儀**:回覆用純文字、引用時只留相關段落、態度謙和、耐心等 review。
 
 ### 流程 B:一般專案(GitHub/GitLab PR)
@@ -133,8 +151,11 @@ Linux 現在支援用 **Rust** 寫部分核心程式(驅動等)。部分新工�
 
 用 Rust 重寫你模組 6 寫過的那個字元裝置/hello 模組,對照差異:
 
+`examples/11-rust-hello/myos_rust_hello.rs`(Kbuild 只有一行 `obj-m := myos_rust_hello.o`):
 ```rust
-// 一個最小的 Rust for Linux 核心模組(概念示意,語法依 kernel 版本略有不同)
+// SPDX-License-Identifier: GPL-2.0
+
+//! 一個最小的 Rust for Linux 核心模組(以 Linux 6.8 實測;較新版本見教材說明)。
 use kernel::prelude::*;
 
 module! {
@@ -160,6 +181,24 @@ impl Drop for MyModule {
     }
 }
 ```
+
+### 怎麼編譯、怎麼跑
+
+Rust 模組要求比 C 模組嚴格,實測踩到的三件事:
+
+1. **核心要開 `CONFIG_RUST`**。Ubuntu 24.04 只有 **amd64** 的核心有開,並提供 `linux-lib-rust-$(uname -r)` 套件(arm64 沒有,所以樹莓派上的 Raspberry Pi OS 不能直接做)。
+2. **rustc 必須是「建核心的那一份」**。Ubuntu 6.8 核心用 Ubuntu 自己編的 rustc 1.75.0 建置,要裝 Ubuntu 的 `rustc` 套件;就算用 rustup 裝官方的 1.75.0 也會失敗(`E0514: found crate core compiled by an incompatible version of rustc`)。
+3. 檔案開頭要有 `//!` 的 crate 文件註解,否則核心的 `-W missing-docs` 會警告。
+
+用 `tools/lkm-rust/run.sh` 一鍵驗證:在 amd64 Ubuntu 容器裡裝好核心與工具、編譯模組,再用同一顆核心在 `qemu-system-x86_64` 開機自動 `insmod`/`rmmod`。實測輸出:
+```
+myos_rust_hello        12288  0
+[    1.88] myos_rust_hello: myos-rust: loaded! (safer than C)
+[    1.89] myos_rust_hello: myos-rust: unloaded.
+```
+注意 Rust 的 `pr_info!` 會自動在前面加上模組名稱 `myos_rust_hello:`(C 要自己定義 `pr_fmt` 才有)。
+
+> **版本差異**:Rust for Linux 的 API 還在快速演進。例如最新核心的 `samples/rust/rust_minimal.rs` 已經把 `author: "..."` 改成 `authors: ["..."]`。**以你手上核心版本的 `samples/rust/` 為準**,這也是讀大型原始碼的好練習。
 
 **對照心得(作業)**:
 - `impl kernel::Module` 的 `init` ↔ C 的 `module_init`;`Drop` ↔ `module_exit`。
