@@ -1,7 +1,7 @@
 # 教案 — 第 1 週|模組 0:從 C 到作業系統的斷層
 
 > 學生教材:[`modules/00-prelude.md`](../modules/00-prelude.md)
-> 參考實作:[`examples/00-prelude/`](../examples/00-prelude/)(`make test` 自動驗證)
+> 參考實作:[`examples/00-prelude/`](https://github.com/VagrantPi/learn-os/tree/main/examples/00-prelude)(`make test` 自動驗證)
 
 ## 本週目標
 

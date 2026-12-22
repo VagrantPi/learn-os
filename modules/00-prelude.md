@@ -183,7 +183,7 @@ clang --target=aarch64-elf --version
 
 ### 步驟 2:一支「能被 QEMU 印字」的最小程式
 
-> 完整可跑的檔案(含 Makefile)放在 [`../examples/00-prelude/`](../examples/00-prelude/):`make run` 執行、`make test` 自動驗證。
+> 完整可跑的檔案(含 Makefile)放在 [`../examples/00-prelude/`](https://github.com/VagrantPi/learn-os/tree/main/examples/00-prelude):`make run` 執行、`make test` 自動驗證。
 
 這裡給一支**故意極簡**的範例:開機後直接對 UART 硬體暫存器寫字元。細節模組 1、2 才解釋,現在只求跑起來。
 

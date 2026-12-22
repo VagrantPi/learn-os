@@ -1,0 +1,98 @@
+# GitHub Pages 設定(just-the-docs 主題)
+title: learn-os — 從 0 打造作業系統
+description: 給剛學完 C 的大一新生:在 Raspberry Pi(AArch64)上從零寫一個小 OS,進而看懂 Linux kernel
+lang: zh-Hant
+remote_theme: just-the-docs/just-the-docs@v0.10.1
+plugins:
+  - jekyll-remote-theme
+  - jekyll-relative-links
+  - jekyll-optional-front-matter
+  - jekyll-readme-index
+  - jekyll-titles-from-headings
+relative_links:
+  enabled: true
+  collections: false
+readme_index:
+  enabled: true
+  remove_originals: true
+search_enabled: true
+heading_anchors: true
+back_to_top: true
+back_to_top_text: "回到頂端"
+aux_links:
+  "GitHub 原始碼":
+    - "https://github.com/VagrantPi/learn-os"
+aux_links_new_tab: true
+gh_edit_link: true
+gh_edit_link_text: "在 GitHub 上編輯這頁"
+gh_edit_repository: "https://github.com/VagrantPi/learn-os"
+gh_edit_branch: "main"
+gh_edit_view_mode: "tree"
+footer_content: "程式碼皆在 QEMU raspi3b 實測;參考實作見 GitHub repo 的 myos/ 與各模組 tag(m01、m02…)。"
+exclude:
+  - myos/
+  - examples/
+  - tools/
+  - .gitignore
+
+defaults:
+  - scope: {path: "README.md"}
+    values: {title: "首頁", nav_order: 1}
+  - scope: {path: "ROADMAP.md"}
+    values: {title: "課程 Roadmap", nav_order: 2}
+  - scope: {path: "CONVENTIONS.md"}
+    values: {title: "共同約定", nav_order: 3}
+  - scope: {path: "modules/README.md"}
+    values: {title: "課程模組", nav_order: 4, has_children: true}
+  - scope: {path: "lesson-plans/README.md"}
+    values: {title: "逐週教案", nav_order: 5, has_children: true}
+  - scope: {path: "PROGRESS.md"}
+    values: {title: "實作進度", nav_order: 6}
+  - scope: {path: "modules/00-prelude.md"}
+    values: {parent: "課程模組", nav_order: 1}
+  - scope: {path: "lesson-plans/00-prelude.md"}
+    values: {parent: "逐週教案", nav_order: 1}
+  - scope: {path: "modules/01-boot-and-blink.md"}
+    values: {parent: "課程模組", nav_order: 2}
+  - scope: {path: "lesson-plans/01-boot-and-blink.md"}
+    values: {parent: "逐週教案", nav_order: 2}
+  - scope: {path: "modules/02-uart-kprintf.md"}
+    values: {parent: "課程模組", nav_order: 3}
+  - scope: {path: "lesson-plans/02-uart-kprintf.md"}
+    values: {parent: "逐週教案", nav_order: 3}
+  - scope: {path: "modules/03-memory.md"}
+    values: {parent: "課程模組", nav_order: 4}
+  - scope: {path: "lesson-plans/03-memory.md"}
+    values: {parent: "逐週教案", nav_order: 4}
+  - scope: {path: "modules/04-exceptions-irq-timer.md"}
+    values: {parent: "課程模組", nav_order: 5}
+  - scope: {path: "lesson-plans/04-exceptions-irq-timer.md"}
+    values: {parent: "逐週教案", nav_order: 5}
+  - scope: {path: "modules/05-scheduling.md"}
+    values: {parent: "課程模組", nav_order: 6}
+  - scope: {path: "lesson-plans/05-scheduling.md"}
+    values: {parent: "逐週教案", nav_order: 6}
+  - scope: {path: "modules/06-synchronization.md"}
+    values: {parent: "課程模組", nav_order: 7}
+  - scope: {path: "lesson-plans/06-synchronization.md"}
+    values: {parent: "逐週教案", nav_order: 7}
+  - scope: {path: "modules/07-syscall-mmu.md"}
+    values: {parent: "課程模組", nav_order: 8}
+  - scope: {path: "lesson-plans/07-syscall-mmu.md"}
+    values: {parent: "逐週教案", nav_order: 8}
+  - scope: {path: "modules/08-drivers-vfs-fat.md"}
+    values: {parent: "課程模組", nav_order: 9}
+  - scope: {path: "lesson-plans/08-drivers-vfs-fat.md"}
+    values: {parent: "逐週教案", nav_order: 9}
+  - scope: {path: "modules/09-shell.md"}
+    values: {parent: "課程模組", nav_order: 10}
+  - scope: {path: "lesson-plans/09-shell.md"}
+    values: {parent: "逐週教案", nav_order: 10}
+  - scope: {path: "modules/10-extensions.md"}
+    values: {parent: "課程模組", nav_order: 11}
+  - scope: {path: "lesson-plans/10-extensions.md"}
+    values: {parent: "逐週教案", nav_order: 11}
+  - scope: {path: "modules/11-contributor.md"}
+    values: {parent: "課程模組", nav_order: 12}
+  - scope: {path: "lesson-plans/11-contributor.md"}
+    values: {parent: "逐週教案", nav_order: 12}

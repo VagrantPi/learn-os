@@ -2,7 +2,7 @@
 
 > 這裡是 [`ROADMAP.md`](../ROADMAP.md) 第八節 TODO「把各模組展開成逐週細部教案」的成果。
 > 每個模組一份教案檔,內容是**授課者用的**:每週目標、課堂時間切分、示範順序、作業與驗收。
-> 學生讀的教材仍是 [`modules/`](../modules/);可跑的參考程式碼在 [`examples/00-prelude`](../examples/00-prelude/) 與 [`myos/`](../myos/)。
+> 學生讀的教材仍是 [`modules/`](../modules/);可跑的參考程式碼在 [`examples/00-prelude`](https://github.com/VagrantPi/learn-os/tree/main/examples/00-prelude) 與 [`myos/`](https://github.com/VagrantPi/learn-os/tree/main/myos)。
 
 ## 預設假設
 

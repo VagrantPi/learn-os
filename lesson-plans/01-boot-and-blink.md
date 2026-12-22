@@ -1,7 +1,7 @@
 # 教案 — 第 2 週|模組 1：開機到點燈
 
 > 學生教材：[`modules/01-boot-and-blink.md`](../modules/01-boot-and-blink.md)
-> 參考實作：[`myos/`](../myos/) 的 tag `m01`(`git checkout m01 -- myos && cd myos && make test`)
+> 參考實作：[`myos/`](https://github.com/VagrantPi/learn-os/tree/main/myos) 的 tag `m01`(`git checkout m01 -- myos && cd myos && make test`)
 
 ## 本週目標
 
