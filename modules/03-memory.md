@@ -301,11 +301,13 @@ void page_free(void *p)
 #include "memory.h"
 #include "list.h"
 
-/* 每塊記憶體前面藏一個標頭,記錄大小,kfree 才知道還多少 */
+/* 每塊記憶體前面藏一個標頭,記錄大小,kfree 才知道還多少。
+ * aligned(16):標頭本身 24 bytes,若不補齊,回傳給使用者的位址
+ * (頁起點 + 24)只有 8-byte 對齊。補成 32 bytes 才真的 16-byte 對齊。 */
 struct block {
         size_t size;              /* 使用者可用區的大小 */
         struct list_head list;    /* 串在空閒串列上(僅空閒時有效) */
-};
+} __attribute__((aligned(16)));
 
 static struct list_head free_blocks;
 static int inited;
@@ -371,9 +373,14 @@ void kfree(void *p)
 
 ## 9. 動手做:測試
 
-`kernel/kmain.c`(加測試):
+`kernel/kmain.c`(加測試;開頭的 include 與模組 2 相同,不要漏掉):
 ```c
+#include "types.h"
+#include "char_device.h"
+#include "kprintf.h"
 #include "memory.h"
+
+struct char_device *uart_pl011_init(void);
 
 void kmain(void)
 {
@@ -396,6 +403,8 @@ void kmain(void)
                 s[i] = 'A' + i;
         s[26] = 0;
         kprintf("kmalloc str: %s\n", s);
+        kprintf("kmalloc aligned16: %s\n",
+                ((uintptr_t)s & 15) == 0 ? "yes" : "NO");
         kfree(s);
 
         /* 壓力測試:反覆配置/釋放不應崩 */
@@ -420,9 +429,12 @@ myos: memory module test
 mem: NNNN pages free (NNN MB)
 page a=0x... b=0x... (diff=4096)
 kmalloc str: ABCDEFGHIJKLMNOPQRSTUVWXYZ
+kmalloc aligned16: yes
 stress test survived.
 ```
-**成功條件**:兩頁位址相差 4096(一頁)、字串正確、十萬次壓力測試不崩。
+**成功條件**:兩頁位址相差 4096(一頁)、字串正確、回傳位址 16-byte 對齊、十萬次壓力測試不崩。
+
+> 實測(QEMU raspi3b,`MEM_TOP = 0x3B000000`):`mem: 241535 pages free (943 MB)`,`page a=0x3afff000 b=0x3affe000`。`a` 比 `b` 高,因為 `mem_init` 用 `list_add` 從低位址往串列**頭**插,最後插入的(最高位址)最先被拿走。
 
 ---
 
@@ -433,7 +445,9 @@ stress test survived.
 | `mem_init` 印出 0 pages | `__end` 或 `MEM_TOP` 算錯,或方向反了 | 檢查對齊與迴圈條件 |
 | 配置到的記憶體一寫就當機 | 分到週邊區(≥ 0x3F000000)或核心自身區 | 確認起點是對齊後的 `__end`、上限沒超過 RAM |
 | `kfree` 後再 `kmalloc` 拿到怪指標 | 標頭偏移算錯 | 檢查 `+ sizeof(struct block)` 與 `- sizeof(struct block)` 成對 |
-| 壓力測試跑一陣子 OOM | 沒合併空閒塊,碎片化 + 每塊都佔整頁 | 這是預期的教學缺陷,見作業 3-3 |
+| 配置後不釋放、很快 OOM | 沒切割:每次 `kmalloc` 都吃掉一整頁(連 `kmalloc(32)` 也是) | 這是預期的教學缺陷,見作業 3-3 |
+| `kmalloc` 大於約 4KB 回傳 NULL | 教學版一次只向頁框要一頁 | 大配置請直接用 `page_alloc`,或自行擴充成連續多頁 |
+| 回傳位址沒有 16-byte 對齊 | 標頭大小不是 16 的倍數 | `struct block` 加 `__attribute__((aligned(16)))` |
 | `container_of` 回推到錯位址 | `offsetof` 或成員名寫錯 | 用 `kprintf("%p", &thing.list)` 對照 |
 
 > **除錯技巧**:寫一個 `heap_dump()` 走訪空閒串列,印出每塊的位址與大小。能「看見」配置器的內部狀態,是理解它的最快方式。
@@ -468,7 +482,16 @@ stress test survived.
 
 ### 作業 3-3(挑戰):改良 kmalloc
 實作**切割(splitting)**:找到夠大的塊時,若剩餘空間足以再放一個標頭,就切成「用掉的」+「剩下的空閒塊」放回串列,避免小配置吃掉整頁。
-**驗收**:同樣的壓力測試能跑更多次不 OOM;用 `heap_dump` 佐證碎片減少。
+
+> 提示:`kmalloc` 裡「找第一個夠大的塊」的迴圈出現了**兩次**(`heap_grow` 前後各一次)。先把它抽成一個 `static void *take_first_fit(size_t size)` 再加切割,否則很容易只改到第一個迴圈 —— 結果新長出來的頁照樣被整頁吃掉,實驗數字幾乎沒變。
+注意:第 9 節的壓力測試每次都立刻 `kfree`,所以不論有沒有切割都不會 OOM,看不出差別。請改用下面這個「只配置、不釋放」的實驗來比較:
+```c
+long n = 0;
+while (kmalloc(32))           /* 一直配置直到 OOM */
+        n++;
+kprintf("kmalloc(32) x %ld before OOM\n", n);
+```
+**驗收**:未切割時 `n` 等於頁數(實測 241535,每次都吃整頁);切割後 `n` 應增加約 64 倍(每頁可切出約 4096 / (32 標頭 + 32 資料) = 64 塊;參考解實測 15455892,在 QEMU 約需 1~2 分鐘跑完);用 `heap_dump` 佐證碎片減少。
 
 ### 作業 3-4(挑戰):合併(coalescing)
 `kfree` 時檢查相鄰塊是否也空閒,若是則合併成大塊。(提示:需要記錄實體相鄰關係,可讓 block 標頭多存一個 `size` 並按位址排序串列。)

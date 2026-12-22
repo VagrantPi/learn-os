@@ -1,29 +1,42 @@
 #include "types.h"
 #include "char_device.h"
 #include "kprintf.h"
+#include "memory.h"
 
 struct char_device *uart_pl011_init(void);
 
 void kmain(void)
 {
-        /* 1) 初始化 UART 並設為系統主控台 */
         struct char_device *uart = uart_pl011_init();
         console_set(uart);
+        kprintf("myos: memory module test\n");
 
-        /* 2) 現在可以盡情印了 */
-        kprintf("========================================\n");
-        kprintf("  myos console up. char_device = %p\n", (void *)uart);
-        kprintf("  int=%d  neg=%d  hex=0x%x  ptr=%p\n",
-                42, -7, 0xdead, (void *)0x80000);
-        kprintf("  string=%s  char=%c  percent=%%\n", "hello", 'A');
-        kprintf("========================================\n");
+        mem_init();
 
-        /* 3) 回顯:讀鍵盤,原樣印回去(在終端機按 Ctrl-C 結束 QEMU) */
-        kprintf("echo mode (type something):\n");
-        while (1) {
-                int c = console->getc(console);
-                console->putc(console, (char)c);   /* echo */
-                if (c == '\r')
-                        console->putc(console, '\n');
+        /* 頁框測試 */
+        void *a = page_alloc();
+        void *b = page_alloc();
+        kprintf("page a=%p b=%p (diff=%ld)\n", a, b, (char *)a - (char *)b);
+        page_free(a);
+        page_free(b);
+
+        /* kmalloc 測試 */
+        char *s = kmalloc(64);
+        for (int i = 0; i < 26; i++)
+                s[i] = 'A' + i;
+        s[26] = 0;
+        kprintf("kmalloc str: %s\n", s);
+        kprintf("kmalloc aligned16: %s\n",
+                ((uintptr_t)s & 15) == 0 ? "yes" : "NO");
+        kfree(s);
+
+        /* 壓力測試:反覆配置/釋放不應崩 */
+        for (int i = 0; i < 100000; i++) {
+                void *p = kmalloc(32 + (i & 63));
+                if (!p) { kprintf("OOM at %d\n", i); break; }
+                kfree(p);
         }
+        kprintf("stress test survived.\n");
+
+        while (1) ;
 }
