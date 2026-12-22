@@ -88,16 +88,26 @@ int add(int a, int b)
 }
 EOF
 
+# ① 只做預處理,看 #include/#define 展開後的樣子
+cc -E hello.c | head
+
 # ② 只編譯到組合語言,打開 hello.s 看看你的 C 變成什麼
-cc -S -O0 hello.c -o hello.s
+#    加 --target=aarch64-elf:直接產生「樹莓派用的 AArch64 ELF」,
+#    這樣不管你用 macOS、Linux 或 Windows(WSL),看到的組語都一樣
+clang --target=aarch64-elf -S -O0 hello.c -o hello.s
 
 # ③ 組譯成目的檔
-cc -c hello.c -o hello.o
+clang --target=aarch64-elf -c hello.c -o hello.o
 
 # 看 hello.o 裡的機器碼與符號
-objdump -d hello.o      # 反組譯:機器碼 ↔ 組合語言對照
-readelf -s hello.o      # 符號表:有哪些函式/變數
+llvm-objdump -d hello.o      # 反組譯:機器碼 ↔ 組合語言對照
+llvm-readelf -s hello.o      # 符號表:有哪些函式/變數
 ```
+
+> **macOS 注意**:系統沒有 `readelf`,而且本機 `cc` 產生的是 Mach-O 格式(不是 ELF)。
+> 請用 Homebrew 的 LLVM 工具(`brew install llvm`,它是 keg-only,
+> 工具在 `$(brew --prefix llvm)/bin/`,建議把這個目錄加進 `PATH`)。
+> Linux 上的 `objdump`/`readelf` 看 AArch64 檔要用 `aarch64-linux-gnu-` 前綴版本,或一樣用 `llvm-` 版本。
 
 **請務必真的打開 `hello.s` 看**。你會發現 `return a + b;` 變成了幾條 `ldr`/`add`/`str`。這一刻「C 不是魔法,是一層薄薄的翻譯」會變得很具體。
 
@@ -121,7 +131,7 @@ readelf -s hello.o      # 符號表:有哪些函式/變數
 用 `readelf` 看真實的段:
 
 ```bash
-readelf -S hello.o      # -S(大寫)列出所有 section 與大小
+llvm-readelf -S hello.o      # -S(大寫)列出所有 section 與大小
 ```
 
 ---
@@ -172,6 +182,8 @@ clang --target=aarch64-elf --version
 若缺工具,回頭看 [`../CONVENTIONS.md`](../CONVENTIONS.md) 第 2 節。
 
 ### 步驟 2:一支「能被 QEMU 印字」的最小程式
+
+> 完整可跑的檔案(含 Makefile)放在 [`../examples/00-prelude/`](../examples/00-prelude/):`make run` 執行、`make test` 自動驗證。
 
 這裡給一支**故意極簡**的範例:開機後直接對 UART 硬體暫存器寫字元。細節模組 1、2 才解釋,現在只求跑起來。
 
@@ -232,10 +244,15 @@ clang --target=aarch64-elf -ffreestanding -nostdlib -c kmain.c -o kmain.o
 ld.lld -T linker.ld boot.o kmain.o -o kernel8.elf
 
 # 直接餵 ELF 給 QEMU,序列埠導到你的終端機
-qemu-system-aarch64 -M raspi3b -serial stdio -kernel kernel8.elf
+# -display none:不開模擬螢幕視窗(我們只看序列埠)
+qemu-system-aarch64 -M raspi3b -display none -serial stdio -kernel kernel8.elf
 ```
 
-**你應該看到終端機印出 `Hello from bare metal!`。** 按 `Ctrl-A` 再按 `X` 可離開 QEMU。
+**你應該看到終端機印出 `Hello from bare metal!`。** 程式印完就停住不會自己結束,在終端機按 `Ctrl-C` 結束 QEMU。
+
+> 用 `-serial stdio` 時 `Ctrl-A X` 不會作用(那是 `-nographic` 模式的按鍵)。若想用 `Ctrl-A X`,改成 `qemu-system-aarch64 -M raspi3b -nographic -kernel kernel8.elf`。
+>
+> `ld.lld` 在 macOS 要另外裝:`brew install lld`(Xcode 附的 clang 可以編譯 AArch64,但沒有附 `ld.lld`)。
 
 ---
 
@@ -255,6 +272,8 @@ qemu-system-aarch64 -M raspi3b -serial stdio -kernel kernel8.elf
 | 症狀 | 多半原因 | 解法 |
 |---|---|---|
 | `qemu-system-aarch64: command not found` | 沒裝 QEMU | `brew install qemu` |
+| `ld.lld: command not found` | macOS 的 Xcode 沒附 lld | `brew install lld` |
+| `readelf: command not found` | macOS 沒有 readelf | 用 `llvm-readelf`(`brew install llvm`) |
 | QEMU 開了但什麼都沒印 | 忘了 `-serial stdio`,或 UART 基底位址不對 | 確認機型 `raspi3b`、位址 `0x3F201000` |
 | 連結報 `undefined symbol kmain` | `.o` 沒都餵給 `ld`,或函式名拼錯 | 檢查 `ld.lld` 那行有沒有 `kmain.o` |
 | 編譯報找不到 `stdio.h` | 用了標準函式庫 | 加 `-ffreestanding -nostdlib`,別 `#include <stdio.h>` |
@@ -266,14 +285,25 @@ qemu-system-aarch64 -M raspi3b -serial stdio -kernel kernel8.elf
 
 ```bash
 # 終端機 A:讓 QEMU 停在第一條指令等 GDB
-qemu-system-aarch64 -M raspi3b -serial stdio -kernel kernel8.elf -S -s
+qemu-system-aarch64 -M raspi3b -display none -serial stdio -kernel kernel8.elf -S -s
 
-# 終端機 B:
-aarch64-elf-gdb kernel8.elf -ex 'target remote :1234'
+# 終端機 B(Linux:gdb-multiarch 或 aarch64-elf-gdb):
+gdb-multiarch kernel8.elf -ex 'target remote :1234'
 (gdb) break kmain
 (gdb) continue
 (gdb) info registers        # 看暫存器
 (gdb) stepi                 # 一次執行一條指令
+```
+
+macOS 不必另裝 GDB,系統內建的 **LLDB** 也能連 QEMU:
+
+```bash
+lldb kernel8.elf
+(lldb) gdb-remote 1234
+(lldb) breakpoint set -n kmain
+(lldb) continue
+(lldb) register read pc sp  # 應看到 pc 在 kmain、sp = 0x80000
+(lldb) si                   # 一次執行一條指令
 ```
 
 親眼看 PC 從 `0x80000` 開始、`sp` 被設好、跳進 `kmain` —— 這比任何投影片都有說服力。
@@ -298,7 +328,7 @@ aarch64-elf-gdb kernel8.elf -ex 'target remote :1234'
 ### 作業 0-2(必做):讀你自己的組語
 把 `kmain.c` 用 `clang --target=aarch64-elf -S -O0 kmain.c -o kmain.s`,打開 `kmain.s`,找出「`while (*s)` 迴圈」對應的組語,標出哪幾條在做「載入字元、判斷是否為 0、跳出迴圈」。
 
-**驗收標準**:能圈出對應的 `ldr`(載字元)、`cbz`/`cmp+b.eq`(判 0 跳出)。
+**驗收標準**:能圈出對應的「載字元」(`ldrb`,b 代表一次載 1 byte)與「判 0 跳出」的指令。不同編譯器版本寫法不同:可能是 `cbz`、`cmp`+`b.eq`,或 clang -O0 常見的 `subs`+`cset`+`tbnz`(先算出「是否不等於 0」存成 0/1,再測那個位元決定跳不跳),三種都算對,重點是說得出它在做什麼。
 
 ### 作業 0-3(挑戰):改字串 + 改成印兩次
 不看模組 1,試著自己把訊息改成你的名字,並讓它印兩次。**驗收標準**:QEMU 印出兩行你的名字。

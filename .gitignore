@@ -1,0 +1,7 @@
+*.o
+*.elf
+*.img
+*.s
+!*.S
+*.map
+build/

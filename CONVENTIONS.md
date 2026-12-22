@@ -25,16 +25,20 @@
 ### 需要安裝的東西
 
 ```bash
-# macOS (Homebrew) — 交叉工具鏈 + QEMU
-brew install --cask gcc-arm-embedded          # 提供 aarch64? 視版本;或用下方 llvm 方案
-brew install qemu
-brew install llvm                              # 內含 clang/lld/llvm-objcopy,亦可交叉編譯 AArch64
+# macOS (Homebrew) — 已實測可用的組合(LLVM 路線)
+brew install qemu          # qemu-system-aarch64
+brew install lld           # ld.lld(Xcode 附的 clang 能編 AArch64,但沒有 lld)
+brew install llvm          # llvm-objcopy / llvm-objdump / llvm-readelf / llvm-nm
+# llvm 是 keg-only,工具在 $(brew --prefix llvm)/bin,建議加進 PATH:
+#   echo 'export PATH="$(brew --prefix llvm)/bin:$PATH"' >> ~/.zshrc
 
-# 建議:直接用 LLVM 交叉編譯(不必另裝 GCC 交叉工具鏈)
-#   clang --target=aarch64-elf ...
-#   ld.lld ...
-#   llvm-objcopy ...
+# Ubuntu / WSL
+sudo apt install qemu-system-arm clang lld llvm gdb-multiarch
+
+# 除錯器:Linux 用 gdb-multiarch;macOS 用系統內建 lldb(見模組 0 第 9 節)
 ```
+
+> **已驗證環境**:`examples/` 與 `myos/` 中已完成的程式碼(進度見 [`PROGRESS.md`](./PROGRESS.md))都以 macOS + Apple clang 16 / Homebrew clang 23 + lld 23 + QEMU 11 實際編譯並在 `-M raspi3b` 跑過。
 
 > **工具鏈兩條路線**,課程以何者為主由授課者決定,指令等價:
 > - **GCC 路線**:`aarch64-none-elf-gcc` / `aarch64-none-elf-ld` / `aarch64-none-elf-objcopy`
@@ -49,13 +53,14 @@ brew install llvm                              # 內含 clang/lld/llvm-objcopy,�
 # 把 ELF 轉成純二進位映像
 llvm-objcopy -O binary kernel8.elf kernel8.img
 
-# QEMU 執行(序列埠導到 terminal,不開圖形視窗)
-qemu-system-aarch64 -M raspi3b -serial stdio -kernel kernel8.elf
+# QEMU 執行(序列埠導到 terminal,-display none 不開圖形視窗)
+qemu-system-aarch64 -M raspi3b -display none -serial stdio -kernel kernel8.elf
 
 # QEMU + 等待 GDB 連入(-S 停在第一條指令,-s 開 1234 埠)
-qemu-system-aarch64 -M raspi3b -serial stdio -kernel kernel8.elf -S -s
+qemu-system-aarch64 -M raspi3b -display none -serial stdio -kernel kernel8.elf -S -s
 # 另一個終端:
-#   aarch64-elf-gdb kernel8.elf -ex 'target remote :1234'
+#   gdb-multiarch kernel8.elf -ex 'target remote :1234'     (Linux)
+#   lldb kernel8.elf -o 'gdb-remote 1234'                   (macOS)
 ```
 
 > QEMU 可直接吃 `.elf`(方便帶除錯符號);燒真機才需要 `.img`。
