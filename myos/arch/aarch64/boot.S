@@ -12,11 +12,47 @@ hang:
         b       hang
 
 core0:
+        // ── 步驟 1.5:降到 EL1(模組 4 加入)──
+        // QEMU raspi3b 從 EL3 開機,真機韌體則交給我們 EL2;核心要跑在 EL1。
+        // 不管從哪一層進來,都先把 EL1 的環境設好,再用 eret「假裝從例外返回」降下去。
+        mrs     x0, CurrentEL
+        lsr     x0, x0, #2             // CurrentEL 的 bit[3:2] 才是 EL 編號
+        cmp     x0, #1
+        b.eq    el1_entry              // 已經在 EL1(少見),直接往下
+
+        mov     x1, #(1 << 31)         // HCR_EL2.RW=1:EL1 用 AArch64
+        msr     hcr_el2, x1
+        mov     x1, #3                 // CNTHCTL_EL2:允許 EL1 存取實體計時器
+        msr     cnthctl_el2, x1
+        msr     cntvoff_el2, xzr       // 虛擬計時器偏移 = 0
+        ldr     x1, =0x30d00800        // SCTLR_EL1:保留位設 1,MMU/快取先關
+        msr     sctlr_el1, x1
+
+        mov     x1, #0x3c5             // SPSR:目標 = EL1h(用 SP_EL1),DAIF 全遮罩
+        adr     x2, el1_entry          // 返回位址 = 下面的 el1_entry
+        cmp     x0, #3
+        b.ne    from_el2
+        ldr     x3, =0x431             // SCR_EL3:NS=1(非安全)、RW=1(下層 AArch64)、bit4/5 保留位
+        msr     scr_el3, x3
+        msr     spsr_el3, x1
+        msr     elr_el3, x2
+        eret                           // EL3 → EL1
+from_el2:
+        msr     spsr_el2, x1
+        msr     elr_el2, x2
+        eret                           // EL2 → EL1
+
+el1_entry:
         // ── 步驟 2:設定堆疊指標 ──
+        // 注意:每個 EL 有自己的 sp,所以一定要在「降到 EL1 之後」才設。
         // 堆疊往低位址成長,把 sp 設在 _start(0x80000)之下,
         // 這樣堆疊使用 0x80000 以下的空間,不會踩到程式碼。
         ldr     x0, =_start
         mov     sp, x0
+
+        /* 註冊例外向量表基底 */
+        ldr     x0, =vectors
+        msr     vbar_el1, x0
 
         // ── 步驟 3:清零 .bss ──
         // 全域/靜態的未初始化變數都在 .bss,C 標準保證它們是 0,

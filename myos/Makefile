@@ -17,9 +17,10 @@ CFLAGS  := $(TARGET) -ffreestanding -nostdlib -mgeneral-regs-only \
 LDFLAGS := -T linker.ld
 
 # ── 來源檔 ──
-SRCS_S  := arch/aarch64/boot.S
+SRCS_S  := arch/aarch64/boot.S arch/aarch64/vectors.S
 SRCS_C  := kernel/kmain.c kernel/kprintf.c kernel/console.c drivers/uart_pl011.c \
-           kernel/page_alloc.c kernel/kmalloc.c
+           kernel/page_alloc.c kernel/kmalloc.c \
+           kernel/irq.c drivers/timer_arm.c
 OBJS    := $(SRCS_S:.S=.o) $(SRCS_C:.c=.o)
 
 all: kernel8.img
@@ -36,10 +37,18 @@ kernel8.img: kernel8.elf
 	$(OBJCOPY) -O binary $< $@
 
 QEMU    := qemu-system-aarch64 -M raspi3b -display none -serial stdio
+# 精準計時模式(模組 4 起的自動測試使用):用「執行的指令數」推進虛擬時間,
+# 計時器中斷間隔分毫不差,但虛擬時間會跑得比真實時間快。
+# (實測 macOS + QEMU 11:不加時計時器喚醒會延遲約 80ms,100Hz 只剩約 12Hz)
+ICOUNT  := -icount shift=auto,sleep=off
 
 # 跑 QEMU(序列埠導到終端機,Ctrl-C 結束)
 run: kernel8.elf
 	$(QEMU) -kernel $<
+
+# 精準計時版的 run(tick 間隔精準,但會跑得比真實時間快)
+run-icount: kernel8.elf
+	$(QEMU) $(ICOUNT) -kernel $<
 
 # 跑 QEMU 並等除錯器(另開終端:lldb / gdb-multiarch 連 :1234)
 debug: kernel8.elf
@@ -47,11 +56,11 @@ debug: kernel8.elf
 
 # 自動驗證:跑 5 秒,比對 UART 輸出(腳本在教材 repo 的 tools/)
 test: kernel8.elf
-	../tools/qemu-test.sh $< 'myos: memory module test' 'mem: [0-9]+ pages free' \
-		'diff=4096' 'kmalloc str: ABCDEFGHIJKLMNOPQRSTUVWXYZ' \
-		'kmalloc aligned16: yes' 'stress test survived'
+	QEMU_EXTRA='$(ICOUNT)' TIMEOUT=5 ../tools/qemu-test.sh $< \
+		'myos: interrupt module' 'interval=625000 \(100 Hz\)' \
+		'tick! jiffies=100' 'tick! jiffies=200' 'tick! jiffies=300'
 
 clean:
 	rm -f $(OBJS) kernel8.elf kernel8.img
 
-.PHONY: all run debug test clean
+.PHONY: all run run-icount debug test clean

@@ -12,7 +12,7 @@
 | 1 開機點燈 | `myos/` tag `m01` | `make test` PASS;`.bss` 清零以 `-device loader` 塞垃圾對照驗證 | Makefile(llvm-objcopy fallback、`-display none`、`test`)、LLDB 對照、QEMU RAM 全 0 使 `.bss` 實驗失效的說明、工具名 | ✅ | ✅ 完成 |
 | 2 UART/kprintf | `myos/` tag `m02` | `make test` 5 項 PASS(含自動輸入驗證回顯) | `types.h` 缺有號型別、`console.c` 缺 include、INT64_MIN 溢位、真機 UART 時脈 | ✅ | ✅ 完成 |
 | 3 記憶體 | `myos/` tag `m03` | `make test` 6 項 PASS(含 16-byte 對齊);作業 3-3 參考解實測 241535 → 15455892 次 | `kmain.c` 缺 include、`kmalloc` 未真正 16-byte 對齊、作業 3-3 驗收無法觀察 | ✅ | ✅ 完成 |
-| 4 例外/中斷/計時器 | | | | | ⬜ |
+| 4 例外/中斷/計時器 | `myos/` tag `m04` | `make test` 5 項 PASS(icount 精準計時);`brk`/`udf` 例外、作業 4-3 UART 中斷、里程碑 X 真 Linux 開機皆實測 | **新增降到 EL1**、CNTP→CNTV、缺 include、macOS 計時延遲與 icount、ESR/ELR 印出、里程碑 X 指令與實測 log、作業 4-3 位址 | ✅ | ✅ 完成 |
 | 5 排程 | | | | | ⬜ |
 | 6 同步 + LKM | | | | | ⬜ |
 | 7 syscall/MMU | | | | | ⬜ |
@@ -32,3 +32,4 @@ macOS(Apple Silicon)、Apple clang 16、Homebrew LLD 23、QEMU 11.2(`-M raspi3b`
 - 模組 2:原文**編譯失敗**兩處(`int64_t` 未定義、`NULL` 未定義),已修。`tools/qemu-test.sh` 支援 `INPUT` 從序列埠送字,用來驗證回顯。
 - 模組 3:原文 `kmain` 範例**編譯失敗**(缺 include)。`struct block` 24 bytes 使回傳位址僅 8-byte 對齊,已加 `aligned(16)`。原作業 3-3 的驗收用的壓力測試每次立即 free,有無切割都不會 OOM,改為「只配置不釋放」實驗並以參考解實測數字。
 - GitHub Pages:<https://vagrantpi.github.io/learn-os/>(just-the-docs 主題),已用瀏覽器確認導覽、中文、程式碼區塊正常。
+- 模組 4:**原文完全不會有中斷**。QEMU raspi3b 載入 ELF 時從 EL3 開始(真機為 EL2),教材缺少降到 EL1 的步驟;另外 CNTP 在此流程下不觸發(`ISTATUS` 恆 0),改用 CNTV。macOS + QEMU 11 計時器喚醒延遲約 80ms(100Hz → 約 12Hz),測試改用 `-icount shift=auto,sleep=off`。真 Linux(raspberrypi/firmware stable kernel8.img)在 QEMU raspi3b 開機成功,log 顯示 `started at EL2`、`arch_timer 62.50MHz`。
