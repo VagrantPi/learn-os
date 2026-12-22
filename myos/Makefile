@@ -18,7 +18,7 @@ LDFLAGS := -T linker.ld
 
 # ── 來源檔 ──
 SRCS_S  := arch/aarch64/boot.S
-SRCS_C  := kernel/kmain.c
+SRCS_C  := kernel/kmain.c kernel/kprintf.c kernel/console.c drivers/uart_pl011.c
 OBJS    := $(SRCS_S:.S=.o) $(SRCS_C:.c=.o)
 
 all: kernel8.img
@@ -46,7 +46,9 @@ debug: kernel8.elf
 
 # 自動驗證:跑 5 秒,比對 UART 輸出(腳本在教材 repo 的 tools/)
 test: kernel8.elf
-	../tools/qemu-test.sh $< 'myos: booted into C successfully!'
+	INPUT='abc\r' ../tools/qemu-test.sh $< 'myos console up' \
+		'int=42  neg=-7  hex=0xdead  ptr=0x80000' \
+		'string=hello  char=A  percent=%' 'echo mode' 'abc'
 
 clean:
 	rm -f $(OBJS) kernel8.elf kernel8.img

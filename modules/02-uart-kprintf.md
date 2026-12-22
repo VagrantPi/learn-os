@@ -236,6 +236,7 @@ struct char_device *uart_pl011_init(void)
 
 `kernel/console.c`:
 ```c
+#include "types.h"          /* NULL 定義在這(freestanding 沒有 <stddef.h> 的習慣用法) */
 #include "char_device.h"
 
 struct char_device *console = NULL;
@@ -296,7 +297,9 @@ static void kput_int(int64_t val)
 {
         if (val < 0) {
                 kputc('-');
-                kput_uint((uint64_t)(-val), 10, 0);
+                /* 不寫 -val:val 是最小負數(INT64_MIN)時 -val 會溢位(未定義行為)。
+                 * 轉成無號再從 0 減,結果剛好是它的絕對值 */
+                kput_uint(0 - (uint64_t)val, 10, 0);
         } else {
                 kput_uint((uint64_t)val, 10, 0);
         }
@@ -392,7 +395,7 @@ void kmain(void)
         kprintf("  string=%s  char=%c  percent=%%\n", "hello", 'A');
         kprintf("========================================\n");
 
-        /* 3) 回顯:讀鍵盤,原樣印回去(Ctrl-A X 離開 QEMU) */
+        /* 3) 回顯:讀鍵盤,原樣印回去(在終端機按 Ctrl-C 結束 QEMU) */
         kprintf("echo mode (type something):\n");
         while (1) {
                 int c = console->getc(console);
@@ -403,9 +406,15 @@ void kmain(void)
 }
 ```
 
-更新 `Makefile` 的來源檔:
+更新 `Makefile` 的來源檔,並把 `test` 目標的期望輸出換成這個模組的:
 ```makefile
 SRCS_C := kernel/kmain.c kernel/kprintf.c kernel/console.c drivers/uart_pl011.c
+
+# INPUT:自動測試時從序列埠「打」進去的字(\r = Enter),用來驗證回顯
+test: kernel8.elf
+	INPUT='abc\r' ../tools/qemu-test.sh $< 'myos console up' \
+		'int=42  neg=-7  hex=0xdead  ptr=0x80000' \
+		'string=hello  char=A  percent=%' 'echo mode' 'abc'
 ```
 
 ---
@@ -431,6 +440,7 @@ echo mode (type something):
 |---|---|---|
 | 完全沒輸出 | GPIO 沒設 ALT0,或 UART 沒 enable | 檢查 `GPFSEL1` 設定與 `CR` 的 bit0/8/9 |
 | 印出亂碼 | baud rate 算錯,或誤用 mini UART | 確認 `IBRD=26 FBRD=3`、用的是 PL011(0x201000) |
+| QEMU 正常、**真機**亂碼 | 真機 PL011 的參考時脈由韌體決定,舊韌體不是 48MHz | SD 卡的 `config.txt` 加 `init_uart_clock=48000000`(與 `enable_uart=1`) |
 | `%d` 印負數變成超大正數 | 取到 unsigned,或 `-val` 溢位(INT_MIN) | 檢查 `kput_int` 的號誌處理 |
 | `%s` 當掉 | 傳了 NULL 或非字串 | `kputs` 可加 NULL 檢查 |
 | 只能印不能收 | `CR` 沒開 RX(bit9),或 `getc` 讀錯暫存器 | 檢查 `uart_recv` 與 `CR` |

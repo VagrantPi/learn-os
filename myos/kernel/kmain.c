@@ -1,30 +1,29 @@
 #include "types.h"
-#include "mmio.h"
+#include "char_device.h"
+#include "kprintf.h"
 
-#define UART0_DR (PBASE + 0x201000)   /* PL011 UART 資料暫存器 */
-
-/* 極簡輸出:直接把字元塞進 UART 資料暫存器。
- * QEMU 不需初始化就能收;真機需先初始化(模組 2 補) */
-static void early_putc(char c)
-{
-        if (c == '\n')
-                early_putc('\r');     /* 終端機習慣:換行要配歸位 */
-        mmio_write(UART0_DR, (uint32_t)c);
-}
-
-static void early_puts(const char *s)
-{
-        while (*s)
-                early_putc(*s++);
-}
+struct char_device *uart_pl011_init(void);
 
 void kmain(void)
 {
-        early_puts("=======================================\n");
-        early_puts("  myos: booted into C successfully!\n");
-        early_puts("  stack ok, bss cleared, we are alive.\n");
-        early_puts("=======================================\n");
+        /* 1) 初始化 UART 並設為系統主控台 */
+        struct char_device *uart = uart_pl011_init();
+        console_set(uart);
 
-        while (1)                     /* 核心不 return,停在這 */
-                ;
+        /* 2) 現在可以盡情印了 */
+        kprintf("========================================\n");
+        kprintf("  myos console up. char_device = %p\n", (void *)uart);
+        kprintf("  int=%d  neg=%d  hex=0x%x  ptr=%p\n",
+                42, -7, 0xdead, (void *)0x80000);
+        kprintf("  string=%s  char=%c  percent=%%\n", "hello", 'A');
+        kprintf("========================================\n");
+
+        /* 3) 回顯:讀鍵盤,原樣印回去(在終端機按 Ctrl-C 結束 QEMU) */
+        kprintf("echo mode (type something):\n");
+        while (1) {
+                int c = console->getc(console);
+                console->putc(console, (char)c);   /* echo */
+                if (c == '\r')
+                        console->putc(console, '\n');
+        }
 }
