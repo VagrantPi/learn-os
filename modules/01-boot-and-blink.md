@@ -245,7 +245,8 @@ void kmain(void)
 # ── 工具鏈(LLVM 路線,macOS 友善) ──
 CC      := clang
 LD      := ld.lld
-OBJCOPY := llvm-objcopy
+# macOS 的 Homebrew llvm 是 keg-only:PATH 找不到 llvm-objcopy 時,自動去 brew 的路徑找
+OBJCOPY := $(shell command -v llvm-objcopy 2>/dev/null || echo $$(brew --prefix llvm 2>/dev/null)/bin/llvm-objcopy)
 TARGET  := --target=aarch64-elf
 # GCC 路線改成:
 #   CC := aarch64-elf-gcc ; LD := aarch64-elf-ld ; OBJCOPY := aarch64-elf-objcopy
@@ -277,24 +278,32 @@ kernel8.elf: $(OBJS) linker.ld
 kernel8.img: kernel8.elf
 	$(OBJCOPY) -O binary $< $@
 
-# 跑 QEMU(序列埠導到終端機)
-run: kernel8.elf
-	qemu-system-aarch64 -M raspi3b -serial stdio -kernel $<
+QEMU    := qemu-system-aarch64 -M raspi3b -display none -serial stdio
 
-# 跑 QEMU 並等 GDB(另開終端 gdb 連 :1234)
+# 跑 QEMU(序列埠導到終端機,Ctrl-C 結束)
+run: kernel8.elf
+	$(QEMU) -kernel $<
+
+# 跑 QEMU 並等除錯器(另開終端:lldb / gdb-multiarch 連 :1234)
 debug: kernel8.elf
-	qemu-system-aarch64 -M raspi3b -serial stdio -kernel $< -S -s
+	$(QEMU) -kernel $< -S -s
+
+# 自動驗證:跑 5 秒,比對 UART 輸出(腳本在教材 repo 的 tools/)
+test: kernel8.elf
+	../tools/qemu-test.sh $< 'myos: booted into C successfully!'
 
 clean:
 	rm -f $(OBJS) kernel8.elf kernel8.img
 
-.PHONY: all run debug clean
+.PHONY: all run debug test clean
 ```
 
 執行:
 ```bash
 make run
 ```
+
+> **Makefile 小提醒**:recipe 那幾行(`$(CC) ...`、`$(LD) ...`)開頭**必須是 Tab**,不能是空白,否則 make 會報 `missing separator`。從網頁複製貼上最常踩到。
 
 ---
 
@@ -347,8 +356,8 @@ static void led_on(void)
 
 ```bash
 make debug         # 終端 A
-# 終端 B:
-aarch64-elf-gdb kernel8.elf -ex 'target remote :1234'
+# 終端 B(Linux 用 gdb-multiarch;macOS 用 lldb,指令對照見下):
+gdb-multiarch kernel8.elf -ex 'target remote :1234'
 (gdb) break _start
 (gdb) continue
 (gdb) info registers sp          # 設堆疊前後看 sp 變化
@@ -357,7 +366,22 @@ aarch64-elf-gdb kernel8.elf -ex 'target remote :1234'
 (gdb) x/4i $pc                   # 看目前 PC 附近 4 條指令
 ```
 
+| GDB | LLDB(macOS) |
+|---|---|
+| `target remote :1234` | `gdb-remote 1234` |
+| `break kmain` | `breakpoint set -n kmain`(或 `b kmain`) |
+| `info registers sp` | `register read sp` |
+| `x/4i $pc` | `disassemble -s $pc -c 4` |
+| `stepi` | `si` |
+
 > **教學建議**:讓學生「故意」把清 `.bss` 那段註解掉,加一個未初始化全域變數並印它,觀察垃圾值;再還原,體會「為什麼要清零」。痛過一次就記住了。
+>
+> ⚠️ **QEMU 的 RAM 開機時全是 0**,所以在 QEMU 上就算不清 `.bss`,變數也「剛好」是 0 —— 看不到垃圾值(真機才會)。要在 QEMU 重現,先用 `llvm-nm kernel8.elf | grep g_counter` 查出變數位址,再讓 QEMU 開機前往那裡塞垃圾:
+> ```bash
+> qemu-system-aarch64 -M raspi3b -display none -serial stdio -kernel kernel8.elf \
+>     -device loader,addr=0x80240,data=0xdeadbeef,data-len=4   # 位址換成你查到的
+> ```
+> 有清 `.bss` → 仍印 0;註解掉清零迴圈 → 印出非 0。這也順便說明「模擬器跑得過,真機不一定」。
 
 ---
 
@@ -387,10 +411,10 @@ UART 成為它的第一個實作。這個介面對映 Linux 的 `struct file_ope
 
 ### 作業 1-2(必做):證明 `.bss` 清零有效
 加一個全域變數 `int g_counter;`(不給初值),在 `kmain` 開頭印出它的值(先寫個把整數轉字串印出的小函式,或簡單印是否為 0)。
-**驗收**:印出的值是 0。再故意把清 `.bss` 那段註解掉,說明你觀察到什麼。
+**驗收**:印出的值是 0。再故意把清 `.bss` 那段註解掉,用第 12 節的 `-device loader` 方法先往該位址塞垃圾,說明你觀察到什麼,以及為什麼不塞垃圾時 QEMU 上看不出差別。
 
 ### 作業 1-3(必做):看懂記憶體佈局
-用 `readelf -S kernel8.elf` 與 `aarch64-elf-nm kernel8.elf | sort`,找出 `_start`、`__bss_start`、`__bss_end`、`__end` 的實際位址,畫一張核心的記憶體佈局圖(手畫即可)。
+用 `llvm-readelf -S kernel8.elf` 與 `llvm-nm kernel8.elf | sort`(GCC 路線:`aarch64-elf-readelf`/`aarch64-elf-nm`),找出 `_start`、`__bss_start`、`__bss_end`、`__end` 的實際位址,畫一張核心的記憶體佈局圖(手畫即可)。
 **驗收**:圖上標出各段位址,且 `_start` == `0x80000`。
 
 ### 作業 1-4(挑戰):延遲閃爍

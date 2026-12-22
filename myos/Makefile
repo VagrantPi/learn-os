@@ -1,0 +1,54 @@
+# ── 工具鏈(LLVM 路線,macOS 友善) ──
+CC      := clang
+LD      := ld.lld
+# macOS 的 Homebrew llvm 是 keg-only:PATH 找不到 llvm-objcopy 時,自動去 brew 的路徑找
+OBJCOPY := $(shell command -v llvm-objcopy 2>/dev/null || echo $$(brew --prefix llvm 2>/dev/null)/bin/llvm-objcopy)
+TARGET  := --target=aarch64-elf
+# GCC 路線改成:
+#   CC := aarch64-elf-gcc ; LD := aarch64-elf-ld ; OBJCOPY := aarch64-elf-objcopy
+#   並把 $(TARGET) 移除
+
+# ── 編譯旗標 ──
+# -ffreestanding：沒有標準函式庫環境
+# -nostdlib     ：不連結標準函式庫
+# -mgeneral-regs-only：先不用浮點/SIMD(中斷處理前不想煩惱它們)
+CFLAGS  := $(TARGET) -ffreestanding -nostdlib -mgeneral-regs-only \
+           -Wall -Wextra -O2 -Iinclude
+LDFLAGS := -T linker.ld
+
+# ── 來源檔 ──
+SRCS_S  := arch/aarch64/boot.S
+SRCS_C  := kernel/kmain.c
+OBJS    := $(SRCS_S:.S=.o) $(SRCS_C:.c=.o)
+
+all: kernel8.img
+
+%.o: %.S
+	$(CC) $(CFLAGS) -c $< -o $@
+%.o: %.c
+	$(CC) $(CFLAGS) -c $< -o $@
+
+kernel8.elf: $(OBJS) linker.ld
+	$(LD) $(LDFLAGS) $(OBJS) -o $@
+
+kernel8.img: kernel8.elf
+	$(OBJCOPY) -O binary $< $@
+
+QEMU    := qemu-system-aarch64 -M raspi3b -display none -serial stdio
+
+# 跑 QEMU(序列埠導到終端機,Ctrl-C 結束)
+run: kernel8.elf
+	$(QEMU) -kernel $<
+
+# 跑 QEMU 並等除錯器(另開終端:lldb / gdb-multiarch 連 :1234)
+debug: kernel8.elf
+	$(QEMU) -kernel $< -S -s
+
+# 自動驗證:跑 5 秒,比對 UART 輸出(腳本在教材 repo 的 tools/)
+test: kernel8.elf
+	../tools/qemu-test.sh $< 'myos: booted into C successfully!'
+
+clean:
+	rm -f $(OBJS) kernel8.elf kernel8.img
+
+.PHONY: all run debug test clean

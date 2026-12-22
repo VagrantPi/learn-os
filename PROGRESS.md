@@ -9,7 +9,7 @@
 | 模組 | 參考實作 | 驗證 | 教材修正 | 教案 | 狀態 |
 |---|---|---|---|---|---|
 | 0 前導 | `examples/00-prelude` | `make test` PASS | macOS 工具鏈(readelf/lld/QEMU 視窗/LLDB)、作業 0-2 rubric | ✅ | ✅ 完成 |
-| 1 開機點燈 | | | | | ⬜ |
+| 1 開機點燈 | `myos/` tag `m01` | `make test` PASS;`.bss` 清零以 `-device loader` 塞垃圾對照驗證 | Makefile(llvm-objcopy fallback、`-display none`、`test`)、LLDB 對照、QEMU RAM 全 0 使 `.bss` 實驗失效的說明、工具名 | ✅ | ✅ 完成 |
 | 2 UART/kprintf | | | | | ⬜ |
 | 3 記憶體 | | | | | ⬜ |
 | 4 例外/中斷/計時器 | | | | | ⬜ |
@@ -28,3 +28,4 @@ macOS(Apple Silicon)、Apple clang 16、Homebrew LLD 23、QEMU 11.2(`-M raspi3b`
 ## 紀錄
 
 - 模組 0:原文程式碼可直接跑通。修正的是周邊指令:macOS 沒有 `readelf`、本機 `cc` 產生 Mach-O、缺 `ld.lld`、QEMU 會開視窗、`Ctrl-A X` 在 `-serial stdio` 下無效、GDB 改提供 LLDB 用法。
+- 模組 1:原文程式碼可直接跑通。發現 QEMU 的 RAM 開機即為 0,作業 1-2「註解掉清零觀察垃圾值」在 QEMU 上看不到效果,已改為用 `-device loader` 先塞垃圾(實測有清零→0,無清零→非 0)。
