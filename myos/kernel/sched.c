@@ -96,3 +96,9 @@ void task_exit(void)
         schedule();                   /* 永不返回 */
         while (1) ;
 }
+
+/* 把一個被喚醒的 task 放回 run queue(呼叫者要先關中斷) */
+void sched_enqueue(struct task *t)
+{
+        list_add_tail(&t->run_list, &run_queue);
+}

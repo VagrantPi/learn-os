@@ -45,25 +45,18 @@ counter++;   /* 其實是三步:載入 → 加一 → 寫回 */
 
 在單核 CPU 上,執行流被打斷的唯一原因是**中斷**(尤其計時器搶佔)。那麼進臨界區前**關中斷**、出來再開,就沒人能打斷你了。
 
-`include/spinlock.h`(先放關中斷版):
+這對函式你在模組 5 已經寫進 `include/irq.h` 了(`schedule()` 就靠它):
 ```c
-#ifndef _SPINLOCK_H
-#define _SPINLOCK_H
-#include "types.h"
-
 /* 存目前中斷狀態、關中斷;還原時恢復原狀態(可巢狀) */
 static inline uint64_t local_irq_save(void)
 {
         uint64_t flags;
-        asm volatile("mrs %0, daif; msr daifset, #2" : "=r"(flags) :: "memory");
+        asm volatile("mrs %0, daif\n\tmsr daifset, #2" : "=r"(flags) :: "memory");
         return flags;
 }
-static inline void local_irq_restore(uint64_t flags)
-{
-        asm volatile("msr daif, %0" :: "r"(flags) : "memory");
-}
-#endif
+static inline void local_irq_restore(uint64_t flags) { asm volatile("msr daif, %0" :: "r"(flags) : "memory"); }
 ```
+> 不要在別的標頭再定義一次,否則兩個標頭同時被 include 時會「重複定義」編譯失敗。
 
 用法:
 ```c
@@ -99,8 +92,13 @@ spin_lock(lock):
 
 教學上可直接用編譯器內建的原子函式,先掌握語意:
 
-`include/spinlock.h`(加 spinlock):
+`include/spinlock.h`:
 ```c
+#ifndef _SPINLOCK_H
+#define _SPINLOCK_H
+#include "types.h"
+#include "irq.h"                            /* local_irq_save/restore */
+
 typedef struct { volatile int locked; } spinlock_t;
 
 #define SPINLOCK_INIT { 0 }
@@ -117,6 +115,7 @@ static inline void spin_unlock(spinlock_t *l)
         __atomic_store_n(&l->locked, 0, __ATOMIC_RELEASE);
         asm volatile("sev");                /* 喚醒自旋等待的核心 */
 }
+#endif
 ```
 
 > **spinlock 的代價**:等鎖時 CPU 在「空轉(spin)」,浪費算力。所以 spinlock 只適合「保護極短臨界區」。若臨界區可能長時間持有,自旋等待會浪費大量 CPU —— 那該用會睡眠的鎖(方法三)。
@@ -169,9 +168,11 @@ void sem_wait(struct semaphore *s)
                 list_add_tail(&current->run_list, &s->wait_list);
                 current->state = TASK_ZOMBIE;   /* 教學:用一個「阻塞」狀態(可自定 TASK_BLOCKED) */
                 spin_unlock(&s->lock);
-                local_irq_restore(f);
+                /* 注意:這裡**不要**先 local_irq_restore 再 schedule!
+                 * 若在兩者之間被搶佔,別人的 sem_post 會把我們設回 READY 並放進 run queue,
+                 * 接著我們自己呼叫 schedule() 時又會被放進 run queue 一次 → 同一個節點進串列兩次,串列損毀。
+                 * 中斷關著直接 schedule() 是安全的:schedule 用 save/restore,切回來時再恢復。 */
                 schedule();                     /* 睡:切給別人 */
-                f = local_irq_save();
                 spin_lock(&s->lock);
         }
         s->count--;
@@ -197,6 +198,15 @@ void sem_post(struct semaphore *s)
 }
 ```
 
+`sem_post` 用到的 `sched_enqueue` 加在 `kernel/sched.c`(並在 `task.h` 宣告):
+```c
+/* 把一個被喚醒的 task 放回 run queue(呼叫者要先關中斷) */
+void sched_enqueue(struct task *t)
+{
+        list_add_tail(&t->run_list, &run_queue);
+}
+```
+
 > **mutex 是 count=1 的 semaphore**。這裡刻意用 `TASK_ZOMBIE` 佔位;正式做法應在模組 5 的 `enum task_state` 加一個 `TASK_BLOCKED`,並讓 `sched_enqueue` 把 task 放回 run queue。作業會請你補完。
 
 ### 三種鎖的取捨(重要觀念表)
@@ -213,22 +223,99 @@ void sem_post(struct semaphore *s)
 
 ## 7. 動手做:修好模組 5 的競態
 
-把作業 5-3 的 `counter++` 用鎖保護:
+把作業 5-3「拉長空窗」版的遞增用鎖保護,同時用 semaphore 做一個生產者-消費者,一次驗證兩種鎖。
+
+`kernel/kmain.c`:
 ```c
+#include "types.h"
+#include "char_device.h"
+#include "kprintf.h"
+#include "memory.h"
+#include "irq.h"
+#include "task.h"
+#include "spinlock.h"
+#include "semaphore.h"
+
+struct char_device *uart_pl011_init(void);
+void timer_init(unsigned int hz);
+
+/* ── 測試一:spinlock + 關中斷,修好模組 5 的競態 ── */
+static volatile long counter;
+static volatile int done;
 static spinlock_t counter_lock = SPINLOCK_INIT;
 
-static void worker(void *arg)
+static void inc_task(void *arg)
 {
+        (void)arg;
         for (int i = 0; i < 1000000; i++) {
                 uint64_t f = local_irq_save();
                 spin_lock(&counter_lock);
-                counter++;                  /* 現在是臨界區 */
+                long tmp = counter;                      /* 讀 */
+                for (volatile int d = 0; d < 50; d++)
+                        ;                                /* 和作業 5-3 一樣的空窗 */
+                counter = tmp + 1;                       /* 寫:現在整段都在臨界區裡 */
                 spin_unlock(&counter_lock);
                 local_irq_restore(f);
         }
+        done++;
+}
+
+/* ── 測試二:semaphore 生產者-消費者 ── */
+static struct semaphore items;
+
+static void consumer(void *arg)
+{
+        (void)arg;
+        for (int i = 1; i <= 3; i++) {
+                sem_wait(&items);                        /* 沒東西就睡,不佔 CPU */
+                kprintf("consumer: got item %d\n", i);
+        }
+}
+
+static void producer(void *arg)
+{
+        (void)arg;
+        for (int i = 1; i <= 3; i++) {
+                for (volatile int d = 0; d < 3000000; d++)
+                        ;                                /* 假裝在做事 */
+                kprintf("producer: make item %d\n", i);
+                sem_post(&items);
+        }
+}
+
+static void report(void *arg)
+{
+        (void)arg;
+        while (done < 2)
+                ;
+        kprintf("counter = %ld (expected 2000000)\n", counter);
+}
+
+void kmain(void)
+{
+        struct char_device *uart = uart_pl011_init();
+        console_set(uart);
+        mem_init();
+        sched_init();
+        sem_init(&items, 0);
+        kprintf("myos: synchronization test\n");
+
+        task_create(consumer, NULL);
+        task_create(producer, NULL);
+        task_create(inc_task, NULL);
+        task_create(inc_task, NULL);
+        task_create(report, NULL);
+
+        timer_init(100);
+        local_irq_enable();
+        while (1)
+                asm volatile("wfi");
 }
 ```
-**驗收**:兩個 task 各加一百萬次,最後 `counter == 2000000`,不再漏加。
+
+**驗收**:
+- 兩個 task 各加一百萬次,最後 `counter = 2000000`,不再漏加(模組 5 同樣的程式不加鎖是 1000000)。
+- `producer: make item N` 之後才出現 `consumer: got item N`,三輪都對得上;消費者等待期間不在 run queue 裡。
 
 ---
 
@@ -238,6 +325,8 @@ static void worker(void *arg)
 
 > 在**真樹莓派(Raspberry Pi OS)** 或任何 **Linux 機器**上做。需要安裝對應核心的標頭:
 > `sudo apt install raspberrypi-kernel-headers`(樹莓派)或 `linux-headers-$(uname -r)`(一般發行版)。
+>
+> **沒有 Linux 機器(例如用 Mac)?** 用 `tools/lkm/run.sh <放 hello.c、myproc.c、Makefile 的目錄>`:它在 arm64 Ubuntu 的 Docker 容器裡裝核心與 headers 並編譯模組,再用**同一顆核心**在 `qemu-system-aarch64 -M virt` 開機,自動執行 `insmod` → `cat /proc/myos` → `rmmod` → `dmesg`。需要 Docker(或 OrbStack)。此時 Makefile 裡的 `$(shell uname -r)` 要換成容器裡裝的核心版本(腳本已處理,直接指定 `-C /lib/modules/<版本>/build`)。
 
 ### 8.1 一個印訊息的最小模組
 
@@ -331,6 +420,7 @@ MODULE_LICENSE("GPL");
 | LKM `insmod` 報 version magic 不符 | 標頭版本與執行核心不符 | 裝對應 `uname -r` 的 headers |
 | LKM 編譯找不到 build 目錄 | 沒裝 kernel headers | `apt install ...-headers` |
 | `dmesg` 看不到訊息 | 權限或 log level | 用 `sudo dmesg`,`pr_info` 一般會顯示 |
+| 編譯時出現 `warning: the compiler differs from the one used to build the kernel` | 發行版編核心用的 gcc 小版本和你的不同 | 只要主版本相同就可忽略,模組照常載入 |
 
 ---
 
@@ -359,7 +449,7 @@ MODULE_LICENSE("GPL");
 **驗收**:消費者在沒資料時不佔 CPU,有資料時被喚醒。
 
 ### 作業 6-3(★ 里程碑 Y,必做):寫並載入 LKM
-在真 Linux 上完成 8.1 的 hello 模組,`insmod`/`rmmod`,擷取 `dmesg`。
+在真 Linux(或用 `tools/lkm/run.sh` 在 QEMU 裡的 Linux)上完成 8.1 的 hello 模組,`insmod`/`rmmod`,擷取 `dmesg`。
 **驗收**:`dmesg` 出現載入/卸載訊息;`lsmod` 看得到你的模組。
 
 ### 作業 6-4(挑戰):`/proc` 模組

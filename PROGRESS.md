@@ -14,7 +14,7 @@
 | 3 記憶體 | `myos/` tag `m03` | `make test` 6 項 PASS(含 16-byte 對齊);作業 3-3 參考解實測 241535 → 15455892 次 | `kmain.c` 缺 include、`kmalloc` 未真正 16-byte 對齊、作業 3-3 驗收無法觀察 | ✅ | ✅ 完成 |
 | 4 例外/中斷/計時器 | `myos/` tag `m04` | `make test` 5 項 PASS(icount 精準計時);`brk`/`udf` 例外、作業 4-3 UART 中斷、里程碑 X 真 Linux 開機皆實測 | **新增降到 EL1**、CNTP→CNTV、缺 include、macOS 計時延遲與 icount、ESR/ELR 印出、里程碑 X 指令與實測 log、作業 4-3 位址 | ✅ | ✅ 完成 |
 | 5 排程 | `myos/` tag `m05` | `make test` 5 項 PASS;協作式、不同函式 task 的搶佔、作業 5-3 競態(1000000)皆實測 | **ELR/SPSR 未保存導致 task 被劫持**、schedule 中斷狀態、ret_from_fork 開中斷、協作式 idle、作業 5-3 無法重現、缺 include | ✅ | ✅ 完成 |
-| 6 同步 + LKM | | | | | ⬜ |
+| 6 同步 + LKM | `myos/` tag `m06` | `make test` 4 項 PASS(生產者-消費者、`counter = 2000000`);里程碑 Y 在 Ubuntu 24.04 核心 6.8(QEMU virt)實測 `hello.ko`、`/proc/myos` | `local_irq_save` 重複定義、semaphore lost-wakeup、缺 `sched_enqueue`、第 7 節改為完整測試、新增 `tools/lkm/run.sh`(無 Linux 機器也能做里程碑 Y) | ✅ | ✅ 完成 |
 | 7 syscall/MMU | | | | | ⬜ |
 | 8 驅動/VFS/FAT | | | | | ⬜ |
 | 9 Shell | | | | | ⬜ |
@@ -34,3 +34,4 @@ macOS(Apple Silicon)、Apple clang 16、Homebrew LLD 23、QEMU 11.2(`-M raspi3b`
 - GitHub Pages:<https://vagrantpi.github.io/learn-os/>(just-the-docs 主題),已用瀏覽器確認導覽、中文、程式碼區塊正常。
 - 模組 4:**原文完全不會有中斷**。QEMU raspi3b 載入 ELF 時從 EL3 開始(真機為 EL2),教材缺少降到 EL1 的步驟;另外 CNTP 在此流程下不觸發(`ISTATUS` 恆 0),改用 CNTV。macOS + QEMU 11 計時器喚醒延遲約 80ms(100Hz → 約 12Hz),測試改用 `-icount shift=auto,sleep=off`。真 Linux(raspberrypi/firmware stable kernel8.img)在 QEMU raspi3b 開機成功,log 顯示 `started at EL2`、`arch_timer 62.50MHz`。
 - 模組 5:原文三個相同 worker 看似正常,但 `kernel_entry` 未存 ELR/SPSR,換成不同函式後 task 會跳到別人的 PC(實測重現)。已修正(同步更新模組 4 的 `vectors.S`)。作業 5-3 原寫法實測 `counter = 2000000`(無競態),改為拉長讀寫空窗,實測 1000000。
+- 模組 6:原文 `spinlock.h` 與 `irq.h` 重複定義 `local_irq_save`(編譯失敗);`sem_wait` 先開中斷再 `schedule()` 會重複 enqueue;`sched_enqueue` 未定義(連結失敗)。里程碑 Y 以 Docker(arm64 Ubuntu 24.04)編譯模組、再用同一顆核心在 QEMU `-M virt` 開機驗證,包成 `tools/lkm/run.sh`。
