@@ -30,6 +30,10 @@ SECTIONS
         . = ALIGN(8);
         __bss_end = .;
 
+        /* 模組 8:嵌進核心的 FAT 映像(ramdisk)。放在使用者區之後,才不會把使用者區推出第一個 2MB */
+        . = ALIGN(4096);
+        .ramdisk : { *(.ramdisk) }
+
         . = ALIGN(4096);
         __end = .;            /* 核心映像結束位址,之後記憶體配置器會用到 */
 }

@@ -29,8 +29,34 @@ static void __user_text user_bad(void)
         asm volatile("mov x8, #2; mov x0, #1; svc #0");  /* 走不到這裡 */
 }
 
+/* 模組 8:把 svc 包成函式(就像 libc 的 syscall()),always_inline 確保它直接展開在使用者程式裡 */
+static inline __attribute__((always_inline))
+long usys(long nr, long a0, long a1, long a2)
+{
+        register long x8 asm("x8") = nr;
+        register long x0 asm("x0") = a0;
+        register long x1 asm("x1") = a1;
+        register long x2 asm("x2") = a2;
+        asm volatile("svc #0" : "+r"(x0) : "r"(x8), "r"(x1), "r"(x2) : "memory");
+        return x0;                             /* 回傳值在 x0 */
+}
+
+static const char cat_path[] __user_rodata = "/hello.txt";
+static const char cat_tag[]  __user_rodata = "user cat: ";
+static char cat_buf[64] __attribute__((section(".user.data")));
+
+/* 使用者程式三(模組 8):open → read → write,像一個迷你 cat */
+static void __user_text user_cat(void)
+{
+        long fd = usys(3, (long)cat_path, 0, 0);          /* open */
+        long n = usys(4, fd, (long)cat_buf, sizeof(cat_buf));  /* read */
+        usys(1, 1, (long)cat_tag, sizeof(cat_tag) - 1);
+        usys(1, 1, (long)cat_buf, n);                     /* write 到螢幕 */
+        usys(2, 0, 0, 0);                                 /* exit(0) */
+}
+
 /* 每個使用者程式一頁堆疊,同樣放在 EL0 可存取的區域 */
-static char user_stack[2][PAGE_SIZE]
+static char user_stack[3][PAGE_SIZE]
         __attribute__((section(".user.data"), aligned(16)));
 
 /* 降到 EL0 執行 fn:設好回去的位址、EL0 堆疊、目標狀態,然後 eret */
@@ -46,7 +72,7 @@ static void enter_el0(void (*fn)(void), void *user_sp)
         __builtin_unreachable();
 }
 
-static void (*const user_progs[])(void) = { user_hello, user_bad };
+static void (*const user_progs[])(void) = { user_hello, user_bad, user_cat };
 
 /* 給 task_create 用:arg 是第幾個使用者程式 */
 void start_user(void *arg)

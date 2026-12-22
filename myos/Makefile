@@ -21,8 +21,9 @@ SRCS_S  := arch/aarch64/boot.S arch/aarch64/vectors.S arch/aarch64/context.S
 SRCS_C  := kernel/kmain.c kernel/kprintf.c kernel/console.c drivers/uart_pl011.c \
            kernel/page_alloc.c kernel/kmalloc.c \
            kernel/irq.c drivers/timer_arm.c kernel/sched.c kernel/semaphore.c \
-           kernel/mmu.c kernel/syscall.c kernel/user.c
-OBJS    := $(SRCS_S:.S=.o) $(SRCS_C:.c=.o)
+           kernel/mmu.c kernel/syscall.c kernel/user.c \
+           kernel/block.c drivers/ramdisk.c fs/fat32.c fs/vfs.c
+OBJS    := $(SRCS_S:.S=.o) $(SRCS_C:.c=.o) fat_img.o
 
 all: kernel8.img
 
@@ -30,6 +31,19 @@ all: kernel8.img
 	$(CC) $(CFLAGS) -c $< -o $@
 %.o: %.c
 	$(CC) $(CFLAGS) -c $< -o $@
+
+# ── 模組 8:ramdisk 用的 FAT32 映像(需要 dosfstools + mtools)──
+DISK_FILES := $(wildcard disk/*)
+fat.img: $(DISK_FILES)
+	rm -f $@
+	dd if=/dev/zero of=$@ bs=1M count=4 2>/dev/null
+	mkfs.fat -F 32 $@ >/dev/null 2>&1   # 4MB 對 FAT32 偏小,mkfs.fat 會警告,教學用無妨
+	mcopy -i $@ $(DISK_FILES) ::/
+
+# 把 fat.img 變成可連結的 .o(符號 _binary_fat_img_start/_end),資料放到 .ramdisk section
+fat_img.o: fat.img
+	$(OBJCOPY) -I binary -O elf64-littleaarch64 -B aarch64 \
+		--rename-section .data=.ramdisk,alloc,load,readonly,data,contents $< $@
 
 kernel8.elf: $(OBJS) linker.ld
 	$(LD) $(LDFLAGS) $(OBJS) -o $@
@@ -57,13 +71,14 @@ debug: kernel8.elf
 
 # 自動驗證:跑 5 秒,比對 UART 輸出(腳本在教材 repo 的 tools/)
 test: kernel8.elf
-	QEMU_EXTRA='$(ICOUNT)' TIMEOUT=15 ../tools/qemu-test.sh $< \
-		'mmu: enabled \(SCTLR_EL1.M=1\)' \
-		'hello from EL0 via syscall!' 'user exited with code 0' \
-		'user fault: EC=0x24 .*FAR=0x3f201000' \
-		'kernel: still alive after user fault' 'tick!'
+	QEMU_EXTRA='$(ICOUNT)' TIMEOUT=10 ../tools/qemu-test.sh $< \
+		'fat32: fat@' \
+		'HELLO.TXT  40 bytes' 'NUMBERS.TXT  1800 bytes' \
+		'^Hello, this file lives on a FAT32 disk!' \
+		'^line 001' '^line 200' '\(1800 bytes\)' \
+		'^user cat: Hello, this file lives on a FAT32 disk!' 'user exited with code 0'
 
 clean:
-	rm -f $(OBJS) kernel8.elf kernel8.img
+	rm -f $(OBJS) kernel8.elf kernel8.img fat.img
 
 .PHONY: all run run-icount debug test clean

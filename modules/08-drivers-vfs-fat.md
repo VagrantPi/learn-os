@@ -104,36 +104,67 @@ int bdev_read(struct block_device *dev, uint64_t offset, void *buf, size_t len)
 
 真 SD/EMMC 驅動很複雜(EMMC 控制器、時脈、命令序列)。**教學策略:先把一個 FAT 映像檔嵌進核心當「記憶體磁碟」,讓上層 FAT/VFS 先跑通,再回頭換成真 SD。** 這樣一次只對付一個難題。
 
+`drivers/ramdisk.c`:
 ```c
-/* ramdisk:一塊記憶體當磁碟。fat.img 用 objcopy 嵌進核心 */
-extern uint8_t _binary_fat_img_start[];   /* 由連結器提供 */
+#include "block_device.h"
+
+/* ramdisk:一塊記憶體當磁碟。fat.img 用 objcopy 嵌進核心(見 Makefile) */
+extern uint8_t _binary_fat_img_start[];   /* 由 llvm-objcopy 產生的符號 */
+extern uint8_t _binary_fat_img_end[];
 
 static int rd_read(struct block_device *dev, uint64_t lba, void *buf)
 {
         (void)dev;
         uint8_t *src = _binary_fat_img_start + lba * BLOCK_SIZE;
+        if (src + BLOCK_SIZE > _binary_fat_img_end)
+                return -1;                     /* 超出磁碟範圍 */
         for (int i = 0; i < BLOCK_SIZE; i++)
                 ((uint8_t *)buf)[i] = src[i];
         return 0;
 }
+
 static struct block_device ramdisk = { .read_block = rd_read };
+
+struct block_device *ramdisk_init(void)
+{
+        return &ramdisk;
+}
 ```
 
-製作 fat.img 與嵌入(在你的建置流程):
-```bash
-# 造一個 4MB FAT32 映像,放一個檔案進去
-dd if=/dev/zero of=fat.img bs=1M count=4
-mkfs.fat -F 32 fat.img
-# (mount 或用 mtools 放入 hello.txt;mtools 免 root)
-mcopy -i fat.img hello.txt ::/hello.txt
+### 製作 fat.img 並嵌進核心
 
-# 把 fat.img 變成可連結的 .o,提供 _binary_fat_img_start 符號
-llvm-objcopy -I binary -O elf64-littleaarch64 -B aarch64 fat.img fat_img.o
+需要兩個工具:`mkfs.fat`(dosfstools)和 `mcopy`(mtools,免 root 就能把檔案放進映像)。macOS:`brew install dosfstools mtools`;Ubuntu:`sudo apt install dosfstools mtools`。
+
+想放進磁碟的檔案都放在 `myos/disk/`(參考實作放了 `hello.txt` 和 1800 bytes 的 `numbers.txt`,後者跨好幾個叢集,用來驗證 FAT 鏈結)。Makefile 加上:
+```makefile
+# ── 模組 8:ramdisk 用的 FAT32 映像(需要 dosfstools + mtools)──
+DISK_FILES := $(wildcard disk/*)
+fat.img: $(DISK_FILES)
+	rm -f $@
+	dd if=/dev/zero of=$@ bs=1M count=4 2>/dev/null
+	mkfs.fat -F 32 $@ >/dev/null 2>&1   # 4MB 對 FAT32 偏小,mkfs.fat 會警告,教學用無妨
+	mcopy -i $@ $(DISK_FILES) ::/
+
+# 把 fat.img 變成可連結的 .o(符號 _binary_fat_img_start/_end),資料放到 .ramdisk section
+fat_img.o: fat.img
+	$(OBJCOPY) -I binary -O elf64-littleaarch64 -B aarch64 \
+		--rename-section .data=.ramdisk,alloc,load,readonly,data,contents $< $@
+
 ```
+並把 `fat_img.o` 加進 `OBJS`、`fat.img` 加進 `clean`。
+
+> `mkfs.fat` 會警告 `Number of clusters for 32 bit FAT is less then suggested minimum`:FAT32 規格建議至少 65525 個叢集,4MB 不夠。映像照樣能用,教學上不影響。
+
+> **為什麼要 `--rename-section`?** `llvm-objcopy -I binary` 預設把資料放進 `.data`。4MB 的映像塞進 `.data` 後,排在後面的使用者區(模組 7)會被推到 4MB 之外,離開第一個 2MB 的 L3 表,EL0 程式就不能執行了(實測 `user fault: EC=0x20`)。所以把它改名成 `.ramdisk`,在 `linker.ld` 的 `.bss` 之後另外放:
+> ```
+>         /* 模組 8:嵌進核心的 FAT 映像(ramdisk)。放在使用者區之後,才不會把使用者區推出第一個 2MB */
+>         . = ALIGN(4096);
+>         .ramdisk : { *(.ramdisk) }
+> ```
 
 > **這一步的教學價值**:先隔離,讓學生在「已知資料正確」的 ramdisk 上除錯 FAT 邏輯;等 FAT 通了,SD 驅動壞了也知道問題在硬體那層。**分而治之**是系統開發的核心方法論。
 
-真 SD/EMMC 驅動的實作,見第 9 節「延伸」與參考碼(它一樣只是實作 `block_device`,上層零改動)。
+真 SD/EMMC 驅動見作業 8-4(它一樣只是實作 `block_device`,上層零改動)。
 
 ---
 
@@ -164,43 +195,67 @@ FAT32 是最簡單、最適合教學的檔案系統。磁碟被分成三部分:
 
 ## 7. 動手做(三):FAT32 唯讀
 
-`fs/fat32.c`(核心邏輯節錄):
+`include/fat32.h`:
 ```c
+#ifndef _FAT32_H
+#define _FAT32_H
+#include "types.h"
 #include "block_device.h"
-#include "kprintf.h"
 
-struct fat_bpb {                    /* 開機磁區關鍵欄位(用 packed 對齊) */
-        uint16_t bytes_per_sec;
-        uint8_t  sec_per_clus;
-        uint16_t rsvd_sec;
-        uint8_t  num_fats;
-        uint32_t fat_size32;
-        uint32_t root_clus;
-} __attribute__((packed));
+int  fat32_mount(struct block_device *dev);
+/* 在根目錄找檔案,成功回傳 0 並填入起始叢集與大小 */
+int  fat32_lookup(const char *name, uint32_t *start, uint32_t *size);
+/* 從檔案的第 pos 個 byte 開始讀最多 len bytes,回傳實際讀到的數量 */
+int  fat32_read(uint32_t start, uint32_t size, uint32_t pos, void *buf, size_t len);
+void fat32_list(void);
+
+#endif
+```
+
+`fs/fat32.c`:
+```c
+#include "fat32.h"
+#include "kprintf.h"
 
 static struct block_device *bdev;
 static uint32_t fat_start, data_start, sec_per_clus, root_clus;
+
+#define FAT_EOC   0x0FFFFFF8         /* >= 這個值代表叢集鏈結束 */
+#define ATTR_LFN  0x0F               /* 長檔名項 */
+#define ATTR_VOL  0x08               /* 卷標 */
+#define ATTR_DIR  0x10               /* 子目錄 */
+
+/* 磁碟上是 little-endian,一個 byte 一個 byte 組起來,不怕位址沒對齊 */
+static uint16_t le16(const uint8_t *p) { return p[0] | (p[1] << 8); }
+static uint32_t le32(const uint8_t *p) { return le16(p) | ((uint32_t)le16(p + 2) << 16); }
 
 static uint32_t clus_to_lba(uint32_t clus)
 {
         return data_start + (clus - 2) * sec_per_clus;
 }
 
-void fat32_mount(struct block_device *dev)
+int fat32_mount(struct block_device *dev)
 {
-        bdev = dev;
         uint8_t sec[BLOCK_SIZE];
-        dev->read_block(dev, 0, sec);
-        /* 依 FAT 規格的固定 offset 讀出參數(此處示意) */
-        uint16_t rsvd = *(uint16_t *)(sec + 14);
+
+        bdev = dev;
+        if (dev->read_block(dev, 0, sec) < 0)
+                return -1;
+        if (sec[510] != 0x55 || sec[511] != 0xAA || le16(sec + 11) != BLOCK_SIZE) {
+                kprintf("fat32: not a FAT volume\n");
+                return -1;
+        }
+        /* BPB(BIOS Parameter Block)欄位的固定 offset,見 FAT 規格 */
+        uint16_t rsvd = le16(sec + 14);
         uint8_t  nfat = sec[16];
-        uint32_t fsz  = *(uint32_t *)(sec + 36);
+        uint32_t fsz  = le32(sec + 36);
         sec_per_clus  = sec[13];
-        root_clus     = *(uint32_t *)(sec + 44);
+        root_clus     = le32(sec + 44);
         fat_start  = rsvd;
         data_start = rsvd + nfat * fsz;
         kprintf("fat32: fat@%u data@%u spc=%u root=%u\n",
                 fat_start, data_start, sec_per_clus, root_clus);
+        return 0;
 }
 
 /* 查 FAT:給叢集號,回傳下一個叢集號 */
@@ -209,43 +264,154 @@ static uint32_t fat_next(uint32_t clus)
         uint8_t sec[BLOCK_SIZE];
         uint32_t fat_offset = clus * 4;
         uint32_t lba = fat_start + fat_offset / BLOCK_SIZE;
-        bdev->read_block(bdev, lba, sec);
-        uint32_t val = *(uint32_t *)(sec + fat_offset % BLOCK_SIZE);
-        return val & 0x0FFFFFFF;
+        if (bdev->read_block(bdev, lba, sec) < 0)
+                return FAT_EOC;
+        return le32(sec + fat_offset % BLOCK_SIZE) & 0x0FFFFFFF;
 }
 
-/* 在根目錄找檔名,讀出內容到 buf,回傳位元組數 */
-int fat32_read_file(const char *name, void *buf, size_t max)
+/* "hello.txt" → "HELLO   TXT"(8.3 格式:主檔名 8 字、副檔名 3 字,不足補空白,全大寫) */
+static void to_83(const char *name, char out[11])
+{
+        int i = 0;
+        for (int k = 0; k < 11; k++)
+                out[k] = ' ';
+        if (*name == '/')
+                name++;
+        while (*name && *name != '.' && i < 8) {
+                char c = *name++;
+                out[i++] = (c >= 'a' && c <= 'z') ? c - 32 : c;
+        }
+        while (*name && *name != '.')
+                name++;                        /* 主檔名超過 8 字:截掉 */
+        if (*name == '.')
+                name++;
+        for (i = 8; *name && i < 11; i++) {
+                char c = *name++;
+                out[i] = (c >= 'a' && c <= 'z') ? c - 32 : c;
+        }
+}
+
+/* 走訪根目錄的每個「正常」目錄項;fn 回傳非 0 就停止 */
+static int walk_root(int (*fn)(const uint8_t *e, void *arg), void *arg)
 {
         uint8_t sec[BLOCK_SIZE];
-        uint32_t lba = clus_to_lba(root_clus);
-        bdev->read_block(bdev, lba, sec);
-        for (int i = 0; i < BLOCK_SIZE; i += 32) {
-                uint8_t *e = sec + i;
-                if (e[0] == 0x00) break;         /* 目錄結束 */
-                if (e[11] & 0x0F) continue;      /* 跳過長檔名/卷標項 */
-                /* e[0..10] 是 8.3 檔名;此處簡化比對(作業補完整) */
-                uint32_t start = (e[20] << 16) | e[26] | (e[27] << 8);
-                uint32_t size  = *(uint32_t *)(e + 28);
-                /* ...比對 name 是否等於這個目錄項的 8.3 名... */
-                /* 命中後,沿叢集鏈讀出 size bytes */
-                uint32_t clus = start, got = 0;
-                while (clus < 0x0FFFFFF8 && got < size && got < max) {
-                        uint32_t clba = clus_to_lba(clus);
-                        for (uint32_t s = 0; s < sec_per_clus; s++) {
-                                bdev->read_block(bdev, clba + s, sec);
-                                for (int b = 0; b < BLOCK_SIZE && got < size && got < max; b++)
-                                        ((uint8_t *)buf)[got++] = sec[b];
+        uint32_t clus = root_clus;
+
+        while (clus >= 2 && clus < FAT_EOC) {          /* 根目錄本身也是一條叢集鏈 */
+                for (uint32_t s = 0; s < sec_per_clus; s++) {
+                        if (bdev->read_block(bdev, clus_to_lba(clus) + s, sec) < 0)
+                                return -1;
+                        for (int i = 0; i < BLOCK_SIZE; i += 32) {
+                                const uint8_t *e = sec + i;
+                                if (e[0] == 0x00)
+                                        return 0;      /* 0x00:之後都沒有目錄項了 */
+                                if (e[0] == 0xE5)
+                                        continue;      /* 0xE5:已刪除的檔案 */
+                                if (e[11] == ATTR_LFN || (e[11] & ATTR_VOL))
+                                        continue;      /* 長檔名項、卷標 */
+                                if (fn(e, arg))
+                                        return 1;
                         }
-                        clus = fat_next(clus);
                 }
-                return got;
+                clus = fat_next(clus);
         }
-        return -1;
+        return 0;
+}
+
+struct lookup_arg {
+        char name83[11];
+        uint32_t start, size;
+};
+
+static int match(const uint8_t *e, void *arg)
+{
+        struct lookup_arg *a = arg;
+        for (int k = 0; k < 11; k++)
+                if (e[k] != (uint8_t)a->name83[k])
+                        return 0;
+        a->start = ((uint32_t)le16(e + 20) << 16) | le16(e + 26);  /* 起始叢集:高 16 位 + 低 16 位 */
+        a->size  = le32(e + 28);
+        return 1;
+}
+
+int fat32_lookup(const char *name, uint32_t *start, uint32_t *size)
+{
+        struct lookup_arg a;
+        to_83(name, a.name83);
+        if (walk_root(match, &a) != 1)
+                return -1;
+        *start = a.start;
+        *size  = a.size;
+        return 0;
+}
+
+int fat32_read(uint32_t start, uint32_t size, uint32_t pos, void *buf, size_t len)
+{
+        uint8_t sec[BLOCK_SIZE];
+        uint32_t clus_bytes = sec_per_clus * BLOCK_SIZE;
+        uint32_t clus = start;
+        uint8_t *out = buf;
+        size_t got = 0;
+
+        if (pos >= size)
+                return 0;
+        if (len > size - pos)
+                len = size - pos;
+
+        /* 先沿鏈結跳過 pos 之前的叢集 */
+        for (uint32_t skip = pos / clus_bytes; skip && clus < FAT_EOC; skip--)
+                clus = fat_next(clus);
+        pos %= clus_bytes;
+
+        /* 這就是在走一條「存在磁碟上的鏈結串列」 */
+        while (got < len && clus >= 2 && clus < FAT_EOC) {
+                for (uint32_t s = pos / BLOCK_SIZE; s < sec_per_clus && got < len; s++) {
+                        if (bdev->read_block(bdev, clus_to_lba(clus) + s, sec) < 0)
+                                return -1;
+                        for (uint32_t b = pos % BLOCK_SIZE; b < BLOCK_SIZE && got < len; b++)
+                                out[got++] = sec[b];
+                        pos = 0;               /* 只有第一個磁區要從中間開始讀 */
+                }
+                clus = fat_next(clus);
+        }
+        return got;
+}
+
+static int print_entry(const uint8_t *e, void *arg)
+{
+        (void)arg;
+        char name[13];
+        int n = 0;
+        for (int k = 0; k < 8 && e[k] != ' '; k++)
+                name[n++] = e[k];
+        if (e[8] != ' ') {
+                name[n++] = '.';
+                for (int k = 8; k < 11 && e[k] != ' '; k++)
+                        name[n++] = e[k];
+        }
+        name[n] = '\0';
+        kprintf("  %s%s  %u bytes\n", name, (e[11] & ATTR_DIR) ? "/" : "", le32(e + 28));
+        return 0;
+}
+
+void fat32_list(void)
+{
+        walk_root(print_entry, NULL);
 }
 ```
 
-> FAT 有很多細節(8.3 檔名格式、長檔名、大小端)。這裡給骨架,作業請你把「檔名比對」與「長檔名」補完整。**重點是看見那條 `while (clus...) { 讀; clus = fat_next(clus); }` —— 它就是在走一條存在磁碟上的鏈結串列。**
+幾個容易寫錯的地方(舊版教材的骨架都踩到了):
+
+| 細節 | 錯誤寫法 | 正確做法 |
+|---|---|---|
+| 讀多 byte 欄位 | `*(uint32_t *)(sec + 36)` | 用 `le16`/`le32` 一個 byte 一個 byte 組:不依賴位址對齊,也不受編譯器 strict aliasing 影響 |
+| 跳過特殊目錄項 | `if (e[11] & 0x0F) continue;` | 長檔名項是 `attr == 0x0F`;`& 0x0F` 會連「唯讀/隱藏/系統」屬性的正常檔案一起跳過 |
+| 已刪除的檔案 | 沒處理 | 第一個 byte 是 `0xE5` 就跳過 |
+| 起始叢集 | `(e[20] << 16) \| ...` | 高 16 位是 `e[20..21]` 兩個 byte,只取 `e[20]` 在大磁碟上會錯 |
+| 根目錄 | 只讀第一個磁區(16 項) | 根目錄本身也是一條叢集鏈,要沿 FAT 走 |
+| 檔名比對 | 沒做 | 把 `hello.txt` 轉成 8.3 格式 `HELLO   TXT` 再逐 byte 比 |
+
+**重點是看見那條 `while (clus < FAT_EOC) { 讀; clus = fat_next(clus); }` —— 它就是在走一條存在磁碟上的鏈結串列。**
 
 ---
 
@@ -278,21 +444,234 @@ void vfs_close(struct file *f);
 #endif
 ```
 
-`vfs_open` 內部呼叫 FAT 找檔案、建一個 `struct file`(ops 指向 FAT 的實作)。**注意這個 `file_ops` 和模組 2 的 `char_device`、模組 6 看到的 Linux `proc_ops` 是同一個設計 —— 一組函式指標。** 你已經第三次遇到同一個模式了,這不是巧合,這就是 kernel 的世界觀。
+`fs/vfs.c`:`vfs_open` 呼叫 FAT 找檔案、建一個 `struct file`(ops 指向 FAT 的實作):
+```c
+#include "vfs.h"
+#include "fat32.h"
+#include "memory.h"
+
+/* FAT 版的 file_ops:priv 指向這個檔案在 FAT 上的位置 */
+struct fat_file {
+        uint32_t start, size;
+};
+
+static int fat_file_read(struct file *f, void *buf, size_t len)
+{
+        struct fat_file *ff = f->priv;
+        int n = fat32_read(ff->start, ff->size, f->pos, buf, len);
+        if (n > 0)
+                f->pos += n;                   /* 讀完往後移,下次接著讀 */
+        return n;
+}
+
+static void fat_file_close(struct file *f)
+{
+        kfree(f->priv);
+        kfree(f);
+}
+
+static struct file_ops fat_file_ops = {
+        .read  = fat_file_read,
+        .write = NULL,                         /* 唯讀檔案系統 */
+        .close = fat_file_close,
+};
+
+struct file *vfs_open(const char *path)
+{
+        uint32_t start, size;
+        if (fat32_lookup(path, &start, &size) < 0)
+                return NULL;
+
+        struct file *f = kmalloc(sizeof(*f));
+        struct fat_file *ff = kmalloc(sizeof(*ff));
+        if (!f || !ff)
+                return NULL;
+        ff->start = start;
+        ff->size  = size;
+        f->ops  = &fat_file_ops;
+        f->pos  = 0;
+        f->priv = ff;
+        return f;
+}
+
+int vfs_read(struct file *f, void *buf, size_t len)
+{
+        return f->ops->read ? f->ops->read(f, buf, len) : -1;
+}
+
+void vfs_close(struct file *f)
+{
+        if (f->ops->close)
+                f->ops->close(f);
+}
+```
+
+**注意這個 `file_ops` 和模組 2 的 `char_device`、模組 6 看到的 Linux `proc_ops` 是同一個設計 —— 一組函式指標。** 你已經第三次遇到同一個模式了,這不是巧合,這就是 kernel 的世界觀。
+
+### 接上系統呼叫(作業 8-3)
+
+`kernel/syscall.c` 加上 `open`(3 號)與 `read`(4 號):
+```c
+/* 模組 8:開檔、讀檔。fd 0~2 保留給標準輸入/輸出/錯誤,檔案從 3 開始 */
+#define NR_FDS 8
+static struct file *fd_table[NR_FDS];  /* 教學簡化:全系統共用一張表(Linux 是每個行程一張) */
+
+static long sys_open(long path, long a1, long a2)
+{
+        (void)a1; (void)a2;
+        struct file *f = vfs_open((const char *)path);
+        if (!f)
+                return -1;
+        for (int fd = 3; fd < NR_FDS; fd++) {
+                if (!fd_table[fd]) {
+                        fd_table[fd] = f;
+                        return fd;
+                }
+        }
+        vfs_close(f);                  /* fd 用完了 */
+        return -1;
+}
+
+static long sys_read(long fd, long buf, long len)
+{
+        if (fd < 3 || fd >= NR_FDS || !fd_table[fd])
+                return -1;
+        return vfs_read(fd_table[fd], (void *)buf, len);
+}
+
+#define NR_SYSCALLS 8
+static syscall_fn syscall_table[NR_SYSCALLS] = {
+        [1] = sys_write,
+        [2] = sys_exit,
+        [3] = sys_open,
+        [4] = sys_read,
+};
+
+```
+
+`kernel/user.c` 加一個使用者程式。一直手寫 `svc` 很累,先包成 `usys()`(就是 libc 的 `syscall()`);`user_stack` 改成 3 份、`user_progs` 加上 `user_cat`:
+```c
+/* 模組 8:把 svc 包成函式(就像 libc 的 syscall()),always_inline 確保它直接展開在使用者程式裡 */
+static inline __attribute__((always_inline))
+long usys(long nr, long a0, long a1, long a2)
+{
+        register long x8 asm("x8") = nr;
+        register long x0 asm("x0") = a0;
+        register long x1 asm("x1") = a1;
+        register long x2 asm("x2") = a2;
+        asm volatile("svc #0" : "+r"(x0) : "r"(x8), "r"(x1), "r"(x2) : "memory");
+        return x0;                             /* 回傳值在 x0 */
+}
+
+static const char cat_path[] __user_rodata = "/hello.txt";
+static const char cat_tag[]  __user_rodata = "user cat: ";
+static char cat_buf[64] __attribute__((section(".user.data")));
+
+/* 使用者程式三(模組 8):open → read → write,像一個迷你 cat */
+static void __user_text user_cat(void)
+{
+        long fd = usys(3, (long)cat_path, 0, 0);          /* open */
+        long n = usys(4, fd, (long)cat_buf, sizeof(cat_buf));  /* read */
+        usys(1, 1, (long)cat_tag, sizeof(cat_tag) - 1);
+        usys(1, 1, (long)cat_buf, n);                     /* write 到螢幕 */
+        usys(2, 0, 0, 0);                                 /* exit(0) */
+}
+
+```
+
+`kernel/kmain.c`(本模組的測試):
+```c
+#include "types.h"
+#include "char_device.h"
+#include "kprintf.h"
+#include "memory.h"
+#include "irq.h"
+#include "task.h"
+#include "block_device.h"
+#include "fat32.h"
+#include "vfs.h"
+
+struct char_device *uart_pl011_init(void);
+void timer_init(unsigned int hz);
+void mmu_init(void);
+void start_user(void *arg);          /* kernel/user.c:降到 EL0 跑第 arg 個使用者程式 */
+struct block_device *ramdisk_init(void);
+
+/* 用 VFS 讀出整個檔案並印出(核心這端的 cat) */
+static void kcat(const char *path)
+{
+        char buf[128];
+        int n, total = 0;
+        struct file *f = vfs_open(path);
+        if (!f) {
+                kprintf("%s: not found\n", path);
+                return;
+        }
+        while ((n = vfs_read(f, buf, sizeof(buf) - 1)) > 0) {   /* 每次讀一段,f->pos 自動往後 */
+                buf[n] = '\0';
+                kprintf("%s", buf);
+                total += n;
+        }
+        vfs_close(f);
+        kprintf("(%d bytes)\n", total);
+}
+
+void kmain(void)
+{
+        struct char_device *uart = uart_pl011_init();
+        console_set(uart);
+        mem_init();
+
+        mmu_init();
+        uint64_t sctlr;
+        asm volatile("mrs %0, sctlr_el1" : "=r"(sctlr));
+        kprintf("mmu: enabled (SCTLR_EL1.M=%lu)\n", sctlr & 1);   /* 能印出來 = UART(device)映射正確 */
+
+        if (fat32_mount(ramdisk_init()) < 0)
+                kprintf("mount failed\n");
+        kprintf("ls /:\n");
+        fat32_list();
+        kprintf("reading /hello.txt ...\n--- file content ---\n");
+        kcat("/hello.txt");
+        kprintf("--------------------\n");
+        kcat("/numbers.txt");                 /* 1800 bytes:跨好幾個叢集,驗證沿 FAT 鏈結讀取 */
+
+        sched_init();
+        task_create(start_user, (void *)2);   /* user_cat:EL0 用 open/read/write 讀檔 */
+
+        timer_init(100);                      /* tick 有在跑 = 0x40000000 本地中斷控制器映射正確 */
+        local_irq_enable();
+        while (1)
+                asm volatile("wfi");
+}
+```
+
+Makefile 的 `SRCS_C` 加上 `kernel/block.c drivers/ramdisk.c fs/fat32.c fs/vfs.c`。
 
 ---
 
 ## 9. 驗收里程碑
 
-`make run` 後,核心掛載檔案系統、從卡上讀出 `hello.txt` 並印出內容:
+`make run-icount`(或 `make test`)後,核心掛載檔案系統、列出檔案、讀出內容,EL0 程式也透過 syscall 讀到同一個檔案:
 ```
-fat32: fat@... data@... spc=... root=...
+fat32: fat@32 data@158 spc=1 root=2
+ls /:
+  HELLO.TXT  40 bytes
+  NUMBERS.TXT  1800 bytes
 reading /hello.txt ...
 --- file content ---
 Hello, this file lives on a FAT32 disk!
+(40 bytes)
 --------------------
+line 001
+...
+line 200
+(1800 bytes)
+timer: cntfrq=62500000, interval=625000 (100 Hz)
+user cat: Hello, this file lives on a FAT32 disk!
+user exited with code 0
 ```
-**成功條件:印出的內容 == 你放進 fat.img 的檔案內容。** 你的 OS 現在懂儲存、懂檔案了。
+**成功條件:印出的內容 == 你放進 fat.img 的檔案內容。** 參考實作實測 `numbers.txt` 的 200 行和原檔完全一致(它佔 4 個叢集,證明 FAT 鏈結走對了)。你的 OS 現在懂儲存、懂檔案了。
 
 ---
 
@@ -306,6 +685,9 @@ Hello, this file lives on a FAT32 disk!
 | 找不到檔案 | 8.3 檔名比對沒處理空白填充 | 8.3 名不足補空白(0x20) |
 | ramdisk 讀到全 0 | `_binary_..._start` 符號名不對 | 用 `nm fat_img.o` 查實際符號名 |
 | 換成真 SD 後全錯 | EMMC 初始化順序/時脈 | 先確認 ramdisk 版全對,再單獨除錯 SD |
+| 加了 ramdisk 後 EL0 程式 `EC=0x20` | 4MB 映像放在 `.data`,把使用者區推出第一個 2MB | objcopy `--rename-section .data=.ramdisk`,放到 `.bss` 之後 |
+| `make` 說找不到 `mkfs.fat` / `mcopy` | 沒裝 dosfstools / mtools | `brew install dosfstools mtools` |
+| 正常檔案卻找不到 | 用 `attr & 0x0F` 跳過長檔名,連唯讀檔也跳過 | 用 `attr == 0x0F` 判斷長檔名 |
 
 > **除錯技巧**:寫一個 `hexdump(buf, n)` 印出磁區的十六進位內容,對照真實 fat.img(`xxd fat.img | less`)。**能看見磁碟上的位元組**,FAT 就不再神秘。
 

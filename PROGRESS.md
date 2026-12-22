@@ -16,7 +16,7 @@
 | 5 排程 | `myos/` tag `m05` | `make test` 5 項 PASS;協作式、不同函式 task 的搶佔、作業 5-3 競態(1000000)皆實測 | **ELR/SPSR 未保存導致 task 被劫持**、schedule 中斷狀態、ret_from_fork 開中斷、協作式 idle、作業 5-3 無法重現、缺 include | ✅ | ✅ 完成 |
 | 6 同步 + LKM | `myos/` tag `m06` | `make test` 4 項 PASS(生產者-消費者、`counter = 2000000`);里程碑 Y 在 Ubuntu 24.04 核心 6.8(QEMU virt)實測 `hello.ko`、`/proc/myos` | `local_irq_save` 重複定義、semaphore lost-wakeup、缺 `sched_enqueue`、第 7 節改為完整測試、新增 `tools/lkm/run.sh`(無 Linux 機器也能做里程碑 Y) | ✅ | ✅ 完成 |
 | 7 syscall/MMU | `myos/` tag `m07` | `make test` 6 項 PASS(EL0 syscall 印字、越權寫 UART 被擋 `EC=0x24`、核心存活、開 MMU 後仍 tick);拿掉 `0x40000000` 映射、使用者頁加 UXN 的反向實驗皆實測 | **舊版 MMU 開啟後計時器停擺**(T0SZ 與表層級不符、缺本地週邊映射)、L3 細切與使用者區、AP vs UXN、`el0_sync` 偏移、trap frame 存 SP_EL0、`sys_exit` 改 `task_exit` | ✅ | ✅ 完成 |
-| 8 驅動/VFS/FAT | | | | | ⬜ |
+| 8 驅動/VFS/FAT | `myos/` tag `m08` | `make test` 9 項 PASS(`ls`、讀 `hello.txt`、跨 4 叢集的 `numbers.txt` 與原檔逐行一致、EL0 用 open/read 讀檔);映像放 `.data` 的反向實驗實測 | FAT 骨架補完(檔名比對、根目錄叢集鏈、LFN/刪除項判斷、起始叢集高位)、`le16/le32`、**映像放 `.data` 使 EL0 無法執行**、macOS 工具安裝、補 `vfs.c` 與 open/read syscall | ✅ | ✅ 完成 |
 | 9 Shell | | | | | ⬜ |
 | 10 延伸 | | | | | ⬜ |
 | 11 Contributor | | | | | ⬜ |
@@ -36,3 +36,4 @@ macOS(Apple Silicon)、Apple clang 16、Homebrew LLD 23、QEMU 11.2(`-M raspi3b`
 - 模組 5:原文三個相同 worker 看似正常,但 `kernel_entry` 未存 ELR/SPSR,換成不同函式後 task 會跳到別人的 PC(實測重現)。已修正(同步更新模組 4 的 `vectors.S`)。作業 5-3 原寫法實測 `counter = 2000000`(無競態),改為拉長讀寫空窗,實測 1000000。
 - 模組 6:原文 `spinlock.h` 與 `irq.h` 重複定義 `local_irq_save`(編譯失敗);`sem_wait` 先開中斷再 `schedule()` 會重複 enqueue;`sched_enqueue` 未定義(連結失敗)。里程碑 Y 以 Docker(arm64 Ubuntu 24.04)編譯模組、再用同一顆核心在 QEMU `-M virt` 開機驗證,包成 `tools/lkm/run.sh`。
 - 模組 7:原文 MMU 程式 T0SZ=16(從 L0 查)卻給 L1 表,且沒映射 `0x40000000`;因 0~1GB 湊巧恆等,能印字但計時器再也不 tick(實測)。改為 T0SZ=25 + L1/L2/L3,第一個 2MB 用 4KB 頁分出使用者區。實測發現 EL0 能否執行只看 UXN、與 AP 無關,已寫進教材。
+- 模組 8:原文 FAT 程式只是骨架(沒有檔名比對,會永遠讀到第一個檔案)。`llvm-objcopy -I binary` 把 4MB 映像放進 `.data`,會把模組 7 的使用者區推出 L3 細切的第一個 2MB,EL0 程式 `EC=0x20`(實測),改用 `--rename-section` 放到 `.ramdisk`。macOS 需 `brew install dosfstools mtools`。
