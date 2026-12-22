@@ -20,7 +20,8 @@ LDFLAGS := -T linker.ld
 SRCS_S  := arch/aarch64/boot.S arch/aarch64/vectors.S arch/aarch64/context.S
 SRCS_C  := kernel/kmain.c kernel/kprintf.c kernel/console.c drivers/uart_pl011.c \
            kernel/page_alloc.c kernel/kmalloc.c \
-           kernel/irq.c drivers/timer_arm.c kernel/sched.c kernel/semaphore.c
+           kernel/irq.c drivers/timer_arm.c kernel/sched.c kernel/semaphore.c \
+           kernel/mmu.c kernel/syscall.c kernel/user.c
 OBJS    := $(SRCS_S:.S=.o) $(SRCS_C:.c=.o)
 
 all: kernel8.img
@@ -56,10 +57,11 @@ debug: kernel8.elf
 
 # 自動驗證:跑 5 秒,比對 UART 輸出(腳本在教材 repo 的 tools/)
 test: kernel8.elf
-	QEMU_EXTRA='$(ICOUNT)' TIMEOUT=20 ../tools/qemu-test.sh $< \
-		'myos: synchronization test' \
-		'consumer: got item 1' 'consumer: got item 3' \
-		'counter = 2000000 '
+	QEMU_EXTRA='$(ICOUNT)' TIMEOUT=15 ../tools/qemu-test.sh $< \
+		'mmu: enabled \(SCTLR_EL1.M=1\)' \
+		'hello from EL0 via syscall!' 'user exited with code 0' \
+		'user fault: EC=0x24 .*FAR=0x3f201000' \
+		'kernel: still alive after user fault' 'tick!'
 
 clean:
 	rm -f $(OBJS) kernel8.elf kernel8.img

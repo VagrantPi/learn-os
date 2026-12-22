@@ -50,8 +50,3 @@ void unhandled_exception(void)
         while (1)
                 ;
 }
-
-void sync_handler(void)              /* 模組 7 才真正實作 */
-{
-        kprintf("sync exception (syscall placeholder)\n");
-}

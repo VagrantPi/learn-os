@@ -4,62 +4,19 @@
 #include "memory.h"
 #include "irq.h"
 #include "task.h"
-#include "spinlock.h"
-#include "semaphore.h"
 
 struct char_device *uart_pl011_init(void);
 void timer_init(unsigned int hz);
+void mmu_init(void);
+void start_user(void *arg);          /* kernel/user.c:降到 EL0 跑第 arg 個使用者程式 */
 
-/* ── 測試一:spinlock + 關中斷,修好模組 5 的競態 ── */
-static volatile long counter;
-static volatile int done;
-static spinlock_t counter_lock = SPINLOCK_INIT;
-
-static void inc_task(void *arg)
+/* 核心 task:證明使用者程式出錯被殺掉後,核心照常運作 */
+static void watcher(void *arg)
 {
         (void)arg;
-        for (int i = 0; i < 1000000; i++) {
-                uint64_t f = local_irq_save();
-                spin_lock(&counter_lock);
-                long tmp = counter;                      /* 讀 */
-                for (volatile int d = 0; d < 50; d++)
-                        ;                                /* 和作業 5-3 一樣的空窗 */
-                counter = tmp + 1;                       /* 寫:現在整段都在臨界區裡 */
-                spin_unlock(&counter_lock);
-                local_irq_restore(f);
-        }
-        done++;
-}
-
-/* ── 測試二:semaphore 生產者-消費者 ── */
-static struct semaphore items;
-
-static void consumer(void *arg)
-{
-        (void)arg;
-        for (int i = 1; i <= 3; i++) {
-                sem_wait(&items);                        /* 沒東西就睡,不佔 CPU */
-                kprintf("consumer: got item %d\n", i);
-        }
-}
-
-static void producer(void *arg)
-{
-        (void)arg;
-        for (int i = 1; i <= 3; i++) {
-                for (volatile int d = 0; d < 3000000; d++)
-                        ;                                /* 假裝在做事 */
-                kprintf("producer: make item %d\n", i);
-                sem_post(&items);
-        }
-}
-
-static void report(void *arg)
-{
-        (void)arg;
-        while (done < 2)
+        for (volatile long d = 0; d < 20000000; d++)
                 ;
-        kprintf("counter = %ld (expected 2000000)\n", counter);
+        kprintf("kernel: still alive after user fault\n");
 }
 
 void kmain(void)
@@ -67,17 +24,19 @@ void kmain(void)
         struct char_device *uart = uart_pl011_init();
         console_set(uart);
         mem_init();
+
+        mmu_init();
+        uint64_t sctlr;
+        asm volatile("mrs %0, sctlr_el1" : "=r"(sctlr));
+        kprintf("mmu: enabled (SCTLR_EL1.M=%lu)\n", sctlr & 1);   /* 能印出來 = UART(device)映射正確 */
+
         sched_init();
-        sem_init(&items, 0);
-        kprintf("myos: synchronization test\n");
+        kprintf("myos: syscall test\n");
+        task_create(start_user, (void *)0);   /* user_hello:走 syscall 印字 */
+        task_create(start_user, (void *)1);   /* user_bad:直接碰 UART,應被擋 */
+        task_create(watcher, NULL);
 
-        task_create(consumer, NULL);
-        task_create(producer, NULL);
-        task_create(inc_task, NULL);
-        task_create(inc_task, NULL);
-        task_create(report, NULL);
-
-        timer_init(100);
+        timer_init(100);                      /* tick 有在跑 = 0x40000000 本地中斷控制器映射正確 */
         local_irq_enable();
         while (1)
                 asm volatile("wfi");

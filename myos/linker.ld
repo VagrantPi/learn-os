@@ -13,6 +13,16 @@ SECTIONS
 
         .data : { *(.data*) }         /* 有初值的全域變數 */
 
+        /* 模組 7:使用者程式獨立成頁對齊的一區,頁表只開放這一區給 EL0 */
+        . = ALIGN(4096);
+        __user_start = .;
+        .user.text : { *(.user.text*) *(.user.rodata*) }   /* EL0 可執行、唯讀 */
+        . = ALIGN(4096);
+        __user_data_start = .;
+        .user.data : { *(.user.data*) }                     /* EL0 可讀寫(使用者堆疊) */
+        . = ALIGN(4096);
+        __user_end = .;
+
         /* .bss:未初始化全域變數。用符號標出頭尾,給 boot.S 清零用 */
         . = ALIGN(8);
         __bss_start = .;
