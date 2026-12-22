@@ -6,6 +6,7 @@
 #include "task.h"
 #include "block_device.h"
 #include "fat32.h"
+#include "framebuffer.h"
 
 struct char_device *uart_pl011_init(void);
 void timer_init(unsigned int hz);
@@ -37,6 +38,21 @@ void kmain(void)
         mmu_init();
         if (fat32_mount(ramdisk_init()) < 0)
                 kprintf("mount failed\n");
+
+        /* 模組 10:把主控台換成螢幕。kprintf 一行都不用改 */
+        struct char_device *screen = fbcon_init();
+        if (!screen) {
+                kprintf("fbcon: mailbox call failed\n");
+        } else {
+                kprintf("fbcon: switching console to framebuffer\n");
+                console_set(screen);                      /* ← 就這一行 */
+                for (int i = 1; i <= 100; i++)            /* 超過一個畫面(96 列),順便測捲動 */
+                        kprintf("scroll test line %d\n", i);
+                kprintf("Hello, HDMI! rendered by MY framebuffer console.\n");
+                kprintf("kprintf did not change at all.\n");
+                console_set(uart);                        /* 再一行換回 UART,shell 繼續用序列埠 */
+                kprintf("fbcon: back to UART\n");
+        }
 
         sched_init();
         task_create(shell_task, NULL);

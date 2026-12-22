@@ -22,7 +22,8 @@ SRCS_C  := kernel/kmain.c kernel/kprintf.c kernel/console.c drivers/uart_pl011.c
            kernel/page_alloc.c kernel/kmalloc.c \
            kernel/irq.c drivers/timer_arm.c kernel/sched.c kernel/semaphore.c \
            kernel/mmu.c kernel/syscall.c kernel/user.c \
-           kernel/block.c drivers/ramdisk.c fs/fat32.c fs/vfs.c kernel/shell.c
+           kernel/block.c drivers/ramdisk.c fs/fat32.c fs/vfs.c kernel/shell.c \
+           drivers/mailbox.c drivers/fbcon.c drivers/font8x8.c
 OBJS    := $(SRCS_S:.S=.o) $(SRCS_C:.c=.o) fat_img.o
 
 all: kernel8.img
@@ -65,6 +66,10 @@ run: kernel8.elf
 run-icount: kernel8.elf
 	$(QEMU) $(ICOUNT) -kernel $<
 
+# 模組 10:開 QEMU 圖形視窗看 framebuffer(序列埠仍在終端機)
+run-gui: kernel8.elf
+	qemu-system-aarch64 -M raspi3b -serial stdio -kernel $<
+
 # 跑 QEMU 並等除錯器(另開終端:lldb / gdb-multiarch 連 :1234)
 debug: kernel8.elf
 	$(QEMU) -kernel $< -S -s
@@ -82,10 +87,15 @@ test: kernel8.elf
 		'^uptime: [1-9][0-9]* ticks' \
 		'^  1    RUNNING  \(current\)' '^  2    READY' \
 		'^a b c ' \
-		'unknown command: foo' \
+		'unknown command: foo' 'fbcon: back to UART' \
 		'^hi '
+	QEMU_EXTRA='$(ICOUNT)' ../tools/qemu-screendump.sh $< screen.ppm 4
+	../tools/fb-check.py screen.ppm drivers/font8x8.c \
+		'-4:scroll test line 100' \
+		'-3:Hello, HDMI! rendered by MY framebuffer console.' \
+		'-2:kprintf did not change at all.'
 
 clean:
-	rm -f $(OBJS) kernel8.elf kernel8.img fat.img
+	rm -f $(OBJS) kernel8.elf kernel8.img fat.img screen.ppm
 
-.PHONY: all run run-icount debug test clean
+.PHONY: all run run-icount run-gui debug test clean

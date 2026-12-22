@@ -42,10 +42,30 @@ console_set(fb_console);   /* 把主控台從 UART 換成螢幕 */
 
 ## 4. 動手做:framebuffer
 
-`drivers/mailbox.c`(取得 framebuffer,節錄):
+`include/framebuffer.h`:
+```c
+#ifndef _FRAMEBUFFER_H
+#define _FRAMEBUFFER_H
+#include "types.h"
+#include "char_device.h"
+
+struct framebuffer {
+        uint32_t *ptr;                   /* GPU 給的畫面記憶體 */
+        uint32_t width, height;          /* 像素 */
+        uint32_t pitch;                  /* 每一列佔幾 bytes(可能大於 width*4) */
+};
+
+int fb_init(struct framebuffer *fb);     /* drivers/mailbox.c:向 GPU 要一塊 framebuffer */
+struct char_device *fbcon_init(void);    /* drivers/fbcon.c:把螢幕包成 char_device */
+
+#endif
+```
+
+`drivers/mailbox.c`(向 GPU 要一塊 framebuffer):
 ```c
 #include "types.h"
 #include "mmio.h"
+#include "framebuffer.h"
 
 #define MBOX_BASE   (PBASE + 0xB880)
 #define MBOX_READ   (MBOX_BASE + 0x00)
@@ -69,7 +89,6 @@ static int mbox_call(uint8_t ch)
         }
 }
 
-struct framebuffer { uint32_t *ptr; uint32_t width, height, pitch; };
 
 int fb_init(struct framebuffer *fb)
 {
@@ -94,28 +113,13 @@ int fb_init(struct framebuffer *fb)
 }
 ```
 
-畫一個像素、清畫面:
-```c
-static void fb_pixel(struct framebuffer *fb, int x, int y, uint32_t rgba)
-{
-        uint32_t *p = (uint32_t *)((uint8_t *)fb->ptr + y * fb->pitch) + x;
-        *p = rgba;
-}
-```
+> mailbox 訊息裡每個 tag 的格式是「tag 編號、值的大小、請求/回應碼、值…」。照上面的排法,GPU 回填的 framebuffer 位址在 `mbox[19]`、pitch 在 `mbox[24]`,自己數一次就懂了。
+>
+> 我們目前**沒開資料快取**(模組 7),所以 CPU 寫進 `mbox[]` 的內容 GPU 一定看得到。日後開了快取,送出前要先把這塊 clean 到記憶體,否則 GPU 讀到的是舊資料。
 
-畫字元(用一張 8×8 點陣字型,每個字元 8 bytes,每 bit 一個像素):
-```c
-extern const uint8_t font8x8[128][8];   /* 一張現成點陣字型 */
+### 點陣字型
 
-static void fb_char(struct framebuffer *fb, int cx, int cy, char c, uint32_t fg)
-{
-        const uint8_t *g = font8x8[(int)c];
-        for (int row = 0; row < 8; row++)
-                for (int col = 0; col < 8; col++)
-                        if (g[row] & (1 << col))
-                                fb_pixel(fb, cx * 8 + col, cy * 8 + row, fg);
-}
-```
+畫字需要一張「每個字元長什麼樣子」的點陣字型。我們用 [dhepper/font8x8](https://github.com/dhepper/font8x8) 的 `font8x8_basic`(Public Domain):128 個 ASCII 字元,每個 8 bytes、一個 byte 一列,**最低位元是最左邊的像素**。參考實作把它放在 `drivers/font8x8.c`,宣告成 `const uint8_t font8x8[128][8]`。
 
 ---
 
@@ -123,39 +127,123 @@ static void fb_char(struct framebuffer *fb, int cx, int cy, char c, uint32_t fg)
 
 現在關鍵一步:讓 framebuffer console **實作模組 2 的 `char_device` 介面**,維護游標位置、處理換行與捲動。
 
+`drivers/fbcon.c`:
 ```c
+#include "framebuffer.h"
+
+extern const uint8_t font8x8[128][8];   /* drivers/font8x8.c */
+
+#define FG 0xFFFFFFFF                   /* 白字 */
+#define BG 0x00000000                   /* 黑底 */
+
 static struct framebuffer fb;
-static int cur_x, cur_y;
+static int cur_x, cur_y;                /* 游標位置,以「字元格」為單位 */
+static int cols, rows;                  /* 一個畫面幾欄、幾列字 */
+
+static void fb_pixel(int x, int y, uint32_t rgba)
+{
+        uint32_t *p = (uint32_t *)((uint8_t *)fb.ptr + y * fb.pitch) + x;
+        *p = rgba;
+}
+
+static void fb_char(int cx, int cy, char c, uint32_t fg)
+{
+        const uint8_t *g = font8x8[(int)c & 0x7F];
+        for (int row = 0; row < 8; row++)
+                for (int col = 0; col < 8; col++)
+                        fb_pixel(cx * 8 + col, cy * 8 + row,
+                                 (g[row] & (1 << col)) ? fg : BG);   /* 背景也畫,覆蓋掉舊字 */
+}
+
+/* 整個畫面往上捲一列字(8 像素),最後一列清空 */
+static void fb_scroll(void)
+{
+        uint32_t words = fb.pitch / 4;
+        uint32_t *dst = fb.ptr;
+        uint32_t *src = fb.ptr + 8 * words;
+        for (uint32_t i = 0; i < (fb.height - 8) * words; i++)
+                dst[i] = src[i];
+        for (uint32_t i = (fb.height - 8) * words; i < fb.height * words; i++)
+                dst[i] = BG;
+}
 
 static int fbcon_putc(struct char_device *dev, char c)
 {
         (void)dev;
-        if (c == '\n') { cur_x = 0; cur_y++; }
-        else { fb_char(&fb, cur_x, cur_y, c, 0xFFFFFFFF); cur_x++; }
-        if (cur_x >= 128) { cur_x = 0; cur_y++; }
-        /* cur_y 超出畫面時捲動(作業補) */
+        if (c == '\n') {
+                cur_x = 0;
+                cur_y++;
+        } else if (c == '\b') {
+                if (cur_x > 0)
+                        cur_x--;
+        } else if (c != '\r') {
+                fb_char(cur_x, cur_y, c, FG);
+                cur_x++;
+        }
+        if (cur_x >= cols) {
+                cur_x = 0;
+                cur_y++;
+        }
+        if (cur_y >= rows) {                    /* 超出畫面:捲動,而不是寫到 framebuffer 外面 */
+                fb_scroll();
+                cur_y = rows - 1;
+        }
         return 0;
 }
 
-static struct char_device fbcon = { .putc = fbcon_putc, .getc = NULL };
+/* 螢幕沒有鍵盤輸入,getc 一律回傳 -1(不能是 NULL:有人呼叫就會跳到位址 0) */
+static int fbcon_getc(struct char_device *dev)
+{
+        (void)dev;
+        return -1;
+}
+
+static struct char_device fbcon = { .putc = fbcon_putc, .getc = fbcon_getc };
 
 struct char_device *fbcon_init(void)
 {
-        fb_init(&fb);
+        if (fb_init(&fb) < 0)
+                return NULL;
+        cols = fb.width / 8;
+        rows = fb.height / 8;
         return &fbcon;
 }
 ```
 
-在 `kmain`:
+和舊版骨架相比,有三個非做不可的地方:
+
+1. **捲動**:1024×768 的畫面只有 96 列字。沒捲動的話,第 97 列起會寫到 framebuffer **後面**那塊不屬於你的記憶體(QEMU 上看不出異狀,真機上可能蓋掉 GPU 的資料)。
+2. **背景也要畫**:只畫「亮」的像素,捲動或退格後舊字會殘留。
+3. **`getc` 不能是 NULL**:shell 會呼叫 `console->getc`,NULL 就是跳到位址 0。螢幕沒有輸入,回傳 -1 即可。
+
+在 `kmain` 掛載完檔案系統之後:
 ```c
-struct char_device *screen = fbcon_init();
-console_set(screen);          /* ← 就這一行,kprintf 從此印到螢幕 */
-kprintf("Hello, HDMI! rendered by MY framebuffer console.\n");
+        /* 模組 10:把主控台換成螢幕。kprintf 一行都不用改 */
+        struct char_device *screen = fbcon_init();
+        if (!screen) {
+                kprintf("fbcon: mailbox call failed\n");
+        } else {
+                kprintf("fbcon: switching console to framebuffer\n");
+                console_set(screen);                      /* ← 就這一行 */
+                for (int i = 1; i <= 100; i++)            /* 超過一個畫面(96 列),順便測捲動 */
+                        kprintf("scroll test line %d\n", i);
+                kprintf("Hello, HDMI! rendered by MY framebuffer console.\n");
+                kprintf("kprintf did not change at all.\n");
+                console_set(uart);                        /* 再一行換回 UART,shell 繼續用序列埠 */
+                kprintf("fbcon: back to UART\n");
+        }
+
 ```
 
-> **停下來體會**:`kprintf`、shell、所有用 `console` 的程式碼,**一行都沒改**,輸出就從 UART 換到了螢幕。這就是模組 2 那個 `struct char_device` 設計的全部意義。GUI(視窗、按鈕)只是在這層 framebuffer 之上再疊抽象 —— 地基你已經打好了。
->
-> QEMU 需加 `-serial stdio` 之外開圖形視窗(預設 raspi3b 會有顯示輸出);真機接 HDMI 就能看到。
+Makefile 的 `SRCS_C` 加上 `drivers/mailbox.c drivers/fbcon.c drivers/font8x8.c`。
+
+> **停下來體會**:`kprintf`、shell、所有用 `console` 的程式碼,**一行都沒改**,輸出就從 UART 換到了螢幕;再一行又換回來。這就是模組 2 那個 `struct char_device` 設計的全部意義。GUI(視窗、按鈕)只是在這層 framebuffer 之上再疊抽象 —— 地基你已經打好了。
+
+### 怎麼看到畫面
+
+- **QEMU 視窗**:`make run-gui`(就是拿掉 `-display none`)。
+- **自動驗證**:`make test` 會用 `tools/qemu-screendump.sh` 透過 QEMU monitor 的 `screendump` 擷取畫面,再由 `tools/fb-check.py` 依 `font8x8.c` 逐像素比對最後幾列是不是正確的文字。
+- **真機**:接 HDMI。
 
 ---
 
@@ -179,7 +267,13 @@ kprintf("Hello, HDMI! rendered by MY framebuffer console.\n");
 
 ## 8. 驗收里程碑(依你選的方向)
 
-- **framebuffer**:螢幕(或 QEMU 視窗)顯示由你的 framebuffer console 渲染的文字;`console_set` 一行切換 UART↔螢幕。**核心價值:證明介面抽象讓新輸出裝置零成本接入。**
+- **framebuffer**:螢幕(或 QEMU 視窗)顯示由你的 framebuffer console 渲染的文字;`console_set` 一行切換 UART↔螢幕。**核心價值:證明介面抽象讓新輸出裝置零成本接入。** 參考實作的畫面最後三列是:
+  ```
+  scroll test line 100
+  Hello, HDMI! rendered by MY framebuffer console.
+  kprintf did not change at all.
+  ```
+  (前面的 `scroll test line 8` ~ `99` 是捲動後留在畫面上的。)序列埠則看到 `fbcon: switching console to framebuffer`、`fbcon: back to UART`,之後 shell 照常可用。
 - **SMP**:`ps` 顯示 task 分布在多個核心;壓力測試靠 spinlock 保護不崩。
 - **網路**:能在 QEMU 收發一個 UDP 封包。
 
@@ -204,9 +298,9 @@ kprintf("Hello, HDMI! rendered by MY framebuffer console.\n");
 選 framebuffer / SMP / 網路其一,達成第 8 節對應里程碑。
 **驗收**:里程碑達成;寫下「這個延伸用到了前面哪些模組」。
 
-### 作業 10-2(framebuffer 方向):捲動 + 彩色
-支援畫面寫滿時上捲一行,並讓 `kprintf` 支援簡單顏色(如錯誤訊息紅色)。
-**驗收**:長輸出能捲動;錯誤訊息變色。
+### 作業 10-2(framebuffer 方向):同時輸出 + 彩色
+(捲動已在第 5 節完成。)寫一個新的 `char_device`「tee」:`putc` 同時呼叫 UART 和 fbcon 的 `putc`,`getc` 交給 UART,讓 shell 的輸出同時出現在序列埠與螢幕上。再讓 `kprintf` 支援簡單顏色(如錯誤訊息紅色)。
+**驗收**:`console_set(tee)` 後在序列埠打的 shell 指令,螢幕上也看得到;錯誤訊息變色。
 
 ### 作業 10-3(SMP 方向):多核排程
 喚醒至少 1 個額外核心,兩核心共用 run queue(spinlock 保護)跑 task。
