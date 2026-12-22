@@ -140,6 +140,7 @@ cpu_switch_to:
  * task_create 事先把要跑的函式放 x19、參數放 x20。 */
 .global ret_from_fork
 ret_from_fork:
+        msr     daifclr, #2          // 新 task 是在「中斷關著」時被切進來的,第一次開跑要打開 IRQ
         mov     x0, x20              // arg
         blr     x19                  // 呼叫 task 函式
         bl      task_exit            // 函式返回 → 結束這個 task
@@ -212,7 +213,10 @@ static struct task *pick_next(void)
 
 void schedule(void)
 {
-        local_irq_disable();          /* 切換過程不能被中斷打斷 */
+        /* 切換過程不能被中斷打斷。用 save/restore 而不是 disable/enable:
+         * schedule 可能是從計時器中斷裡呼叫的,那時中斷本來就該關著,
+         * 若在這裡無條件打開,會在中斷處理途中又被中斷(巢狀),很難除錯。 */
+        uint64_t flags = local_irq_save();
         struct task *prev = current;
         struct task *next = pick_next();
 
@@ -223,10 +227,11 @@ void schedule(void)
         next->state = TASK_RUNNING;
         next->counter = TASK_QUANTUM;
         current = next;
-        local_irq_enable();
 
         if (prev != next)
                 cpu_switch_to(prev, next);
+        /* 走到這裡時,已經是「prev 下次被切回來」了;恢復它自己當初的中斷狀態 */
+        local_irq_restore(flags);
 }
 
 /* 每次計時器中斷呼叫:扣時間片,用完就換人(搶佔) */
@@ -247,7 +252,21 @@ void task_exit(void)
 }
 ```
 
-在 `timer_isr`(模組 4)的最後加一行 `timer_tick();`,搶佔就接上了。
+在 `timer_isr`(模組 4)的最後加一行 `timer_tick();`(並 `#include "task.h"`),搶佔就接上了。
+
+### ⚠️ 搶佔的隱藏陷阱:中斷裡切換 task
+
+搶佔時的呼叫鏈是:`el1_irq`(`kernel_entry`)→ `irq_handler` → `timer_isr` → `timer_tick` → `schedule` → `cpu_switch_to`。也就是說,**task A 是「在中斷處理途中」被換走的**,它要等下次被切回來,才會走完 `kernel_exit` 的 `eret`。
+
+問題在 `eret` 用的是 `ELR_EL1`(要回去的位址)和 `SPSR_EL1`(要恢復的狀態)。這兩個是**全 CPU 只有一份**的暫存器 —— A 被換走後,B 被中斷時它們就被改寫成 B 的值了。如果 `kernel_entry` 沒把它們存進 A 自己的堆疊,A 回來時就會 `eret` 到 **B 的 PC**(帶著 A 的暫存器)。
+
+所以模組 4 的 `kernel_entry/kernel_exit` 必須連 `ELR_EL1`、`SPSR_EL1` 一起存/還原(本教材的版本已經包含)。
+
+> **實測**:用缺少這兩行的舊版跑三個**相同**的 worker,看起來完全正常 —— 因為大家跑的是同一段程式碼,跳錯人也「剛好」接得上。把其中一個換成**不同的函式**,立刻會看到 A、B 的輸出消失,全都在跑那個不同的函式。這是「測試案例太單純而藏住 bug」的經典例子。
+
+另外兩個配套:
+- `schedule()` 用 `local_irq_save/restore`(定義在 `irq.h`),不在中斷處理途中無條件打開中斷。
+- 新 task 是在「中斷關著」時第一次被切入的,所以 `ret_from_fork` 開頭要 `msr daifclr, #2` 打開中斷,否則它跑起來之後就再也不會被搶佔。
 
 ---
 
@@ -255,7 +274,15 @@ void task_exit(void)
 
 `kernel/kmain.c`:
 ```c
+#include "types.h"
+#include "char_device.h"
+#include "kprintf.h"
+#include "memory.h"
+#include "irq.h"
 #include "task.h"
+
+struct char_device *uart_pl011_init(void);
+void timer_init(unsigned int hz);
 
 static void worker(void *arg)
 {
@@ -291,7 +318,9 @@ void kmain(void)
 
 ## 8. 驗收里程碑
 
-**協作式版本**(先把 `worker` 迴圈裡加 `schedule();` 主動讓出、暫不接 `timer_tick`):三個 worker 輪流印,順序規律。
+**協作式版本**(先不呼叫 `timer_init`,在 `worker` 印完那行後加 `schedule();` 主動讓出):三個 worker 輪流印,順序規律。
+
+> 注意:協作式版本裡 `kmain` 最後的迴圈要改成 `while (1) schedule();`。原本的 `wfi` 會讓 idle 睡著等中斷,但沒有計時器就沒有中斷,idle 永遠不會讓出 CPU,worker 一個都跑不起來(實測如此)。
 
 **搶佔式版本**(接上 `timer_tick`,worker 不主動讓出):你會看到 A、B、C 的輸出**交錯出現**,即使 worker 從沒主動讓出 —— 計時器強制把 CPU 從一個 task 搶走給下一個。
 
@@ -317,6 +346,9 @@ void kmain(void)
 | 偶發隨機當機 | `schedule` 中途被中斷(競態) | `schedule` 內要 `local_irq_disable/enable` 包住 |
 | `cpu_context` 存取到錯位址 | 它不是 `struct task` 第一個成員 | 確認 context 在最前面 |
 | task 結束後亂跑 | 沒接 `task_exit` | `ret_from_fork` 尾要 `bl task_exit` |
+| 某個 task 跑去執行**別人的程式碼** | `kernel_entry` 沒存 `ELR_EL1/SPSR_EL1` | 見第 6 節「搶佔的隱藏陷阱」 |
+| 新 task 一跑就霸佔 CPU、不再被搶佔 | `ret_from_fork` 沒打開中斷 | 開頭加 `msr daifclr, #2` |
+| 協作式版本一個 worker 都沒跑 | idle 在 `wfi` 睡著,沒人呼叫 `schedule` | idle 迴圈改 `while (1) schedule();` |
 
 > **除錯技巧**:在 `cpu_switch_to` 進入時、`schedule` 裡各印一行 `prev->pid → next->pid`,把切換軌跡可視化。切換 bug 幾乎都靠「畫出切換序列」來抓。GDB 在 `cpu_switch_to` 下中斷點,單步看 sp/pc 變化。
 
@@ -361,8 +393,25 @@ counter = counter + 1;   /* 讀 counter → 加 1 → 寫回 */
 **驗收**:高優先權 task 明顯印得比較頻繁;能解釋你的策略。
 
 ### 作業 5-3(必做):親手製造競態
-建兩個 task 都對同一個全域 `volatile long counter` 做一百萬次 `counter++`,最後印 `counter`。觀察結果**小於** 200 萬。
-**驗收**:重現競態、結果偏小;寫下你對「為什麼會這樣」的分析(帶進模組 6)。
+建兩個 task 都對同一個全域 `volatile long counter` 做一百萬次遞增,最後印 `counter`。觀察結果**小於** 200 萬。
+
+實測提醒:直接寫 `counter++` 跑一百萬次,結果**剛好是 2000000** —— 一百萬次遞增在一個時間片(50ms)內就跑完了,根本沒被搶佔到。要讓競態現形,把「讀」和「寫」拆開,中間刻意拉長空窗:
+```c
+volatile long counter;
+
+static void inc_task(void *arg)
+{
+        (void)arg;
+        for (int i = 0; i < 1000000; i++) {
+                long tmp = counter;              /* 1) 讀 */
+                for (volatile int d = 0; d < 50; d++)
+                        ;                        /* 刻意拉長「讀」與「寫」之間的空窗 */
+                counter = tmp + 1;               /* 2) 寫 */
+        }
+}
+```
+參考解實測(`make run-icount`):`counter = 1000000`,整整少了一半。
+**驗收**:重現競態、結果偏小;寫下你對「為什麼會這樣」的分析(帶進模組 6)。提示:為什麼不是隨機少一點,而是剛好少一半?(想想被搶佔的那一刻,另一個 task 的整個時間片做了什麼,回來時又把什麼寫回去。)
 
 ### 作業 5-4(挑戰):`sleep(ticks)`
 實作 `task_sleep(n)`:把 task 移出 run queue、記下喚醒時間(`jiffies + n`),計時器 tick 時檢查、到時放回。

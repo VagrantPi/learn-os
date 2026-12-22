@@ -17,10 +17,10 @@ CFLAGS  := $(TARGET) -ffreestanding -nostdlib -mgeneral-regs-only \
 LDFLAGS := -T linker.ld
 
 # ── 來源檔 ──
-SRCS_S  := arch/aarch64/boot.S arch/aarch64/vectors.S
+SRCS_S  := arch/aarch64/boot.S arch/aarch64/vectors.S arch/aarch64/context.S
 SRCS_C  := kernel/kmain.c kernel/kprintf.c kernel/console.c drivers/uart_pl011.c \
            kernel/page_alloc.c kernel/kmalloc.c \
-           kernel/irq.c drivers/timer_arm.c
+           kernel/irq.c drivers/timer_arm.c kernel/sched.c
 OBJS    := $(SRCS_S:.S=.o) $(SRCS_C:.c=.o)
 
 all: kernel8.img
@@ -56,9 +56,9 @@ debug: kernel8.elf
 
 # 自動驗證:跑 5 秒,比對 UART 輸出(腳本在教材 repo 的 tools/)
 test: kernel8.elf
-	QEMU_EXTRA='$(ICOUNT)' TIMEOUT=5 ../tools/qemu-test.sh $< \
-		'myos: interrupt module' 'interval=625000 \(100 Hz\)' \
-		'tick! jiffies=100' 'tick! jiffies=200' 'tick! jiffies=300'
+	QEMU_EXTRA='$(ICOUNT)' TIMEOUT=6 ../tools/qemu-test.sh $< \
+		'myos: scheduler test' 'tick! jiffies=100' \
+		'\[A\] i=200000000' '\[B\] i=200000000' '\[C\] i=200000000'
 
 clean:
 	rm -f $(OBJS) kernel8.elf kernel8.img

@@ -174,9 +174,11 @@ el1_entry:
 
 `arch/aarch64/vectors.S`:
 ```asm
-/* 保存 x0~x30 到堆疊(往下開 256 bytes 放 16 對暫存器) */
+/* 保存 x0~x30 + ELR_EL1 + SPSR_EL1 到堆疊(往下開 272 bytes,保持 16-byte 對齊)。
+ * ELR/SPSR 一定要存:模組 5 會在中斷裡切換 task,別的 task 的中斷會覆蓋掉這兩個暫存器,
+ * 被搶佔的 task 回來時若直接 eret,會跳到「別人」的 PC。 */
 .macro kernel_entry
-        sub     sp, sp, #256
+        sub     sp, sp, #272
         stp     x0,  x1,  [sp, #16 * 0]
         stp     x2,  x3,  [sp, #16 * 1]
         stp     x4,  x5,  [sp, #16 * 2]
@@ -192,10 +194,17 @@ el1_entry:
         stp     x24, x25, [sp, #16 * 12]
         stp     x26, x27, [sp, #16 * 13]
         stp     x28, x29, [sp, #16 * 14]
-        str     x30,      [sp, #16 * 15]
+        mrs     x21, elr_el1            /* 被打斷的指令位址 */
+        mrs     x22, spsr_el1           /* 被打斷時的處理器狀態(含 DAIF) */
+        stp     x30, x21, [sp, #16 * 15]
+        str     x22,      [sp, #16 * 16]
 .endm
 
 .macro kernel_exit
+        ldr     x22,      [sp, #16 * 16]
+        ldp     x30, x21, [sp, #16 * 15]
+        msr     elr_el1, x21            /* 先還原 ELR/SPSR(x21、x22 下面會再被正確還原) */
+        msr     spsr_el1, x22
         ldp     x0,  x1,  [sp, #16 * 0]
         ldp     x2,  x3,  [sp, #16 * 1]
         ldp     x4,  x5,  [sp, #16 * 2]
@@ -211,8 +220,7 @@ el1_entry:
         ldp     x24, x25, [sp, #16 * 12]
         ldp     x26, x27, [sp, #16 * 13]
         ldp     x28, x29, [sp, #16 * 14]
-        ldr     x30,      [sp, #16 * 15]
-        add     sp, sp, #256
+        add     sp, sp, #272
         eret                          /* 回到被中斷處 */
 .endm
 
@@ -301,6 +309,16 @@ void irq_handler(void);            /* 由 vectors.S 呼叫 */
 /* 開/關 CPU 對 IRQ 的總回應(操作 DAIF) */
 static inline void local_irq_enable(void)  { asm volatile("msr daifclr, #2" ::: "memory"); }
 static inline void local_irq_disable(void) { asm volatile("msr daifset, #2" ::: "memory"); }
+
+/* 存下目前的 DAIF 再關中斷;之後用 restore 恢復「原本的狀態」(原本關著就維持關著)。
+ * 在可能從中斷處理裡被呼叫的函式(如 schedule)要用這一對,不能無條件 enable。 */
+static inline uint64_t local_irq_save(void)
+{
+        uint64_t flags;
+        asm volatile("mrs %0, daif\n\tmsr daifset, #2" : "=r"(flags) :: "memory");
+        return flags;
+}
+static inline void local_irq_restore(uint64_t flags) { asm volatile("msr daif, %0" :: "r"(flags) : "memory"); }
 
 #endif
 ```

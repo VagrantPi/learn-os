@@ -2,6 +2,7 @@
 #include "mmio.h"
 #include "irq.h"
 #include "kprintf.h"
+#include "task.h"
 
 /* BCM local peripherals(per-core 中斷路由) */
 #define LOCAL_BASE          0x40000000UL
@@ -27,6 +28,7 @@ static void timer_isr(unsigned int irq, void *data)
         write_tval(interval);              /* 重新裝載,下一次中斷 */
         if (jiffies % 100 == 0)            /* 每 100 tick 印一次,避免洗版 */
                 kprintf("tick! jiffies=%lu\n", jiffies);
+        timer_tick();                      /* 模組 5:時間片用完就搶佔 */
 }
 
 /* 中斷控制器介面實作(這裡很精簡:enable 就是打開路由) */
