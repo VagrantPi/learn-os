@@ -25,6 +25,7 @@ struct task *task_create(task_fn fn, void *arg);
 void  schedule(void);                 /* 主動讓出 / 由計時器呼叫 */
 void  timer_tick(void);               /* 每次計時器中斷呼叫,做搶佔 */
 void  sched_enqueue(struct task *t);   /* 模組 6:喚醒的 task 放回 run queue */
+void  sched_dump(void);               /* 模組 9:印出所有 task(ps) */
 void  task_exit(void);                /* 結束目前的 task(不會返回) */
 extern struct task *current;          /* 目前正在跑的 task */
 

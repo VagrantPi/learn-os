@@ -42,3 +42,9 @@ void page_free(void *p)
         list_add(&fp->list, &free_pages);
         free_count++;
 }
+
+/* 模組 9:給 shell 的 meminfo 用 */
+uint64_t page_free_count(void)
+{
+        return free_count;
+}

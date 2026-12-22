@@ -41,11 +41,18 @@ while (1) {
 
 ## 4. 動手做(一):讀一行 + 解析
 
-`kernel/shell.c`:
+`kernel/shell.c` 的開頭:
 ```c
+#include "types.h"
 #include "char_device.h"
 #include "kprintf.h"
-#include "types.h"
+#include "memory.h"
+#include "task.h"
+#include "fat32.h"
+#include "vfs.h"
+
+/* 各子系統提供的查詢函式 */
+uint64_t timer_jiffies(void);        /* drivers/timer_arm.c */
 
 /* 讀一行(支援退格),存進 buf */
 static void read_line(char *buf, int max)
@@ -87,17 +94,37 @@ static int parse(char *line, char **argv, int maxargs)
 
 用一張「指令名 → 處理函式」的表分派,和你在模組 4/7 用過的「函式指標表」是同一個手法。
 
+先在各子系統補上給 shell 查詢用的函式:
+
+- `kernel/page_alloc.c`(並在 `memory.h` 宣告):
 ```c
-#include "memory.h"
-#include "task.h"
+/* 模組 9:給 shell 的 meminfo 用 */
+uint64_t page_free_count(void)
+{
+        return free_count;
+}
+```
+- `kernel/sched.c`(並在 `task.h` 宣告):
+```c
+/* 模組 9:給 shell 的 ps 用。印出 current 和 run queue 上的每個 task */
+void sched_dump(void)
+{
+        static const char *const names[] = { "RUNNING", "READY", "ZOMBIE" };
+        uint64_t flags = local_irq_save();     /* 走訪途中 run queue 不能被排程器改動 */
+        kprintf("  PID  STATE\n");
+        kprintf("  %d    %s  (current)\n", current->pid, names[current->state]);
+        struct list_head *p;
+        for (p = run_queue.next; p != &run_queue; p = p->next) {
+                struct task *t = list_entry(p, struct task, run_list);
+                kprintf("  %d    %s\n", t->pid, names[t->state]);
+        }
+        local_irq_restore(flags);
+}
+```
+- `timer_jiffies()` 模組 4 的 `timer_arm.c` 已經有了。`ls` 用模組 8 的 `fat32_list()`,`cat` 用模組 8 的 VFS。
 
-/* 一些子系統提供的查詢函式(在各自模組補上) */
-extern uint64_t page_free_count(void);
-extern uint64_t timer_jiffies(void);
-extern void     sched_dump(void);           /* 走訪 run queue 印出所有 task */
-extern int      fat32_list(void);
-extern int      fat32_read_file(const char *name, void *buf, size_t max);
-
+`shell.c` 接著寫:
+```c
 static int cmd_help(int argc, char **argv);
 
 static int cmd_meminfo(int argc, char **argv)
@@ -119,14 +146,19 @@ static int cmd_uptime(int argc, char **argv)
 static int cmd_ps(int argc, char **argv) { (void)argc; (void)argv; sched_dump(); return 0; }
 static int cmd_ls(int argc, char **argv) { (void)argc; (void)argv; fat32_list(); return 0; }
 
+/* 透過模組 8 的 VFS 讀檔:shell 不需要知道底下是 FAT 還是別的檔案系統 */
 static int cmd_cat(int argc, char **argv)
 {
         if (argc < 2) { kprintf("usage: cat <file>\n"); return -1; }
-        static char buf[4096];
-        int n = fat32_read_file(argv[1], buf, sizeof(buf) - 1);
-        if (n < 0) { kprintf("no such file: %s\n", argv[1]); return -1; }
-        buf[n] = 0;
-        kprintf("%s\n", buf);
+        struct file *f = vfs_open(argv[1]);
+        if (!f) { kprintf("no such file: %s\n", argv[1]); return -1; }
+        char buf[128];
+        int n;
+        while ((n = vfs_read(f, buf, sizeof(buf) - 1)) > 0) {
+                buf[n] = 0;
+                kprintf("%s", buf);
+        }
+        vfs_close(f);
         return 0;
 }
 
@@ -158,15 +190,39 @@ static struct command commands[] = {
 static int cmd_help(int argc, char **argv)
 {
         (void)argc; (void)argv;
-        for (struct command *c = commands; c->name; c++)
-                kprintf("  %-8s - %s\n", c->name, c->help);
+        for (struct command *c = commands; c->name; c++) {
+                /* 我們的 kprintf 不支援 %-8s 這種寬度,自己補空白對齊 */
+                int len = 0;
+                while (c->name[len]) len++;
+                kprintf("  %s", c->name);
+                for (; len < 8; len++)
+                        kprintf(" ");
+                kprintf(" - %s\n", c->help);
+        }
         return 0;
 }
+
 ```
+
+> 我們的 `kprintf` 只認得 `%s %d %u %x %p %ld %lu %lx`,不支援 `%-8s` 這種寬度(會原樣印出 `%-8s`),所以 `help` 自己補空白對齊。作業可以替 `kprintf` 加上寬度支援。
 
 ---
 
 ## 6. 動手做(三):主迴圈
+
+比對指令名需要一個字串比較函式(核心沒有 `strcmp`,自己寫):
+```c
+/* 兩個字串完全相同(一路比到 '\0')才回傳 1 */
+static int streq(const char *a, const char *b)
+{
+        while (*a && *a == *b) {
+                a++;
+                b++;
+        }
+        return *a == *b;
+}
+
+```
 
 ```c
 void shell_run(void)
@@ -182,7 +238,7 @@ void shell_run(void)
                         continue;
                 struct command *c;
                 for (c = commands; c->name; c++) {
-                        if (streq(c->name, argv[0])) {   /* streq:自己寫的字串比較 */
+                        if (streq(c->name, argv[0])) {
                                 c->fn(argc, argv);
                                 break;
                         }
@@ -193,13 +249,72 @@ void shell_run(void)
 }
 ```
 
-把 `shell_run()` 當成一個 task 建立(`task_create(shell_task, NULL)`),它就和其他 task 一起被排程 —— shell 本身也是一個 task,這點很 Unix。
+把 `shell_run()` 當成一個 task 建立,它就和其他 task 一起被排程 —— shell 本身也是一個 task,這點很 Unix。
+
+`kernel/kmain.c`:
+```c
+#include "types.h"
+#include "char_device.h"
+#include "kprintf.h"
+#include "memory.h"
+#include "irq.h"
+#include "task.h"
+#include "block_device.h"
+#include "fat32.h"
+
+struct char_device *uart_pl011_init(void);
+void timer_init(unsigned int hz);
+void mmu_init(void);
+struct block_device *ramdisk_init(void);
+void shell_run(void);
+
+/* shell 本身也是一個被排程的 task */
+static void shell_task(void *arg)
+{
+        (void)arg;
+        shell_run();
+}
+
+/* 背景 task:一直在算,證明 shell 等你打字時,別的 task 照樣在跑(用 ps 看得到) */
+static volatile uint64_t bg_count;
+static void bg_worker(void *arg)
+{
+        (void)arg;
+        while (1)
+                bg_count++;
+}
+
+void kmain(void)
+{
+        struct char_device *uart = uart_pl011_init();
+        console_set(uart);
+        mem_init();
+        mmu_init();
+        if (fat32_mount(ramdisk_init()) < 0)
+                kprintf("mount failed\n");
+
+        sched_init();
+        task_create(shell_task, NULL);
+        task_create(bg_worker, NULL);
+
+        timer_init(100);
+        local_irq_enable();
+        while (1)
+                asm volatile("wfi");
+}
+```
+
+Makefile 的 `SRCS_C` 加上 `kernel/shell.c`。
+
+> **記得拿掉模組 4 的 `tick!` 輸出**:`timer_isr` 每 100 tick 印一行,會把你正在打的指令切斷。現在有 `uptime` 指令可以看時間了。
+
+> **打字為什麼不會卡住整台機器?** `getc` 是忙等(一直問 UART 有沒有資料),但 shell 是一個會被計時器搶佔的 task,時間片用完就換 `bg_worker` 跑。`ps` 會看到兩個 task。作業可以把它改成「沒資料就睡、UART 中斷再叫醒」(模組 4 作業 4-3 + 模組 6 的 semaphore)。
 
 ---
 
 ## 7. 驗收里程碑
 
-`make run` 後進入互動 shell:
+`make run` 後進入互動 shell(`make test` 會自動打字驗證):
 ```
 myos shell. type 'help'.
 myos> help
@@ -211,13 +326,22 @@ myos> help
   cat      - print a file
   echo     - echo arguments
 myos> ls
-hello.txt   41 bytes
+  HELLO.TXT  40 bytes
+  NUMBERS.TXT  1800 bytes
 myos> cat hello.txt
 Hello, this file lives on a FAT32 disk!
 myos> meminfo
-free pages: ...
+free pages: 240491 (961964 KB)
 myos> uptime
-uptime: ... ticks (... sec)
+uptime: 645 ticks (6 sec)
+myos> ps
+  PID  STATE
+  1    RUNNING  (current)
+  2    READY
+myos> echo a  b   c
+a b c 
+myos> foo
+unknown command: foo (try 'help')
 myos>
 ```
 **成功條件:每個指令都能正確觸發對應子系統並回報。** 到這裡,你擁有一個**能互動、能查狀態、能讀檔案、多工運作**的完整小型作業系統。這是可以拿去展示、寫進履歷的成果。
@@ -230,7 +354,7 @@ myos>
 
 ```
 run hello.elf:
-  1. fat32_read_file 讀出 hello.elf 到記憶體
+  1. vfs_open + vfs_read 讀出 hello.elf 到記憶體
   2. 解析 ELF header:找進入點 e_entry、各 program header
   3. 依 program header 把 .text/.data 載到目標 VA(配頁、設頁表)
   4. 配一頁 user stack
@@ -249,6 +373,9 @@ run hello.elf:
 | `cat` 印出亂碼 | buf 沒補 `\0`,或 FAT 讀取有誤 | 回模組 8 確認讀檔 |
 | `ps` 印不出 task | `sched_dump` 沒走訪 run queue + current | 走訪時別忘了 current 本身 |
 | 指令比對失敗 | `streq` 沒處理長度 | 確認完整比對到 `\0` |
+| 打到一半被 `tick! jiffies=...` 切斷 | 模組 4 的 tick 輸出還在 | 從 `timer_isr` 拿掉 |
+| `help` 印出 `%-8s` | `kprintf` 不支援寬度 | 自己補空白,或替 `kprintf` 加寬度 |
+| 連結錯誤:`page_free_count`、`sched_dump` 未定義 | 這些查詢函式要自己補在各子系統 | 見第 5 節 |
 
 ---
 

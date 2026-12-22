@@ -22,7 +22,7 @@ SRCS_C  := kernel/kmain.c kernel/kprintf.c kernel/console.c drivers/uart_pl011.c
            kernel/page_alloc.c kernel/kmalloc.c \
            kernel/irq.c drivers/timer_arm.c kernel/sched.c kernel/semaphore.c \
            kernel/mmu.c kernel/syscall.c kernel/user.c \
-           kernel/block.c drivers/ramdisk.c fs/fat32.c fs/vfs.c
+           kernel/block.c drivers/ramdisk.c fs/fat32.c fs/vfs.c kernel/shell.c
 OBJS    := $(SRCS_S:.S=.o) $(SRCS_C:.c=.o) fat_img.o
 
 all: kernel8.img
@@ -71,12 +71,19 @@ debug: kernel8.elf
 
 # 自動驗證:跑 5 秒,比對 UART 輸出(腳本在教材 repo 的 tools/)
 test: kernel8.elf
-	QEMU_EXTRA='$(ICOUNT)' TIMEOUT=10 ../tools/qemu-test.sh $< \
-		'fat32: fat@' \
-		'HELLO.TXT  40 bytes' 'NUMBERS.TXT  1800 bytes' \
+	QEMU_EXTRA='$(ICOUNT)' TIMEOUT=12 \
+	INPUT='help\nls\ncat hello.txt\nmeminfo\nuptime\nps\necho a  b   c\nfoo\nechx\bo hi\n' \
+	../tools/qemu-test.sh $< \
+		'myos shell. type .help.' \
+		'^  meminfo  - memory usage' \
+		'HELLO.TXT  40 bytes' \
 		'^Hello, this file lives on a FAT32 disk!' \
-		'^line 001' '^line 200' '\(1800 bytes\)' \
-		'^user cat: Hello, this file lives on a FAT32 disk!' 'user exited with code 0'
+		'^free pages: [0-9]+ \([0-9]+ KB\)' \
+		'^uptime: [1-9][0-9]* ticks' \
+		'^  1    RUNNING  \(current\)' '^  2    READY' \
+		'^a b c ' \
+		'unknown command: foo' \
+		'^hi '
 
 clean:
 	rm -f $(OBJS) kernel8.elf kernel8.img fat.img

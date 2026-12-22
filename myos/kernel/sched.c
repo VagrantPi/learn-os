@@ -102,3 +102,18 @@ void sched_enqueue(struct task *t)
 {
         list_add_tail(&t->run_list, &run_queue);
 }
+
+/* 模組 9:給 shell 的 ps 用。印出 current 和 run queue 上的每個 task */
+void sched_dump(void)
+{
+        static const char *const names[] = { "RUNNING", "READY", "ZOMBIE" };
+        uint64_t flags = local_irq_save();     /* 走訪途中 run queue 不能被排程器改動 */
+        kprintf("  PID  STATE\n");
+        kprintf("  %d    %s  (current)\n", current->pid, names[current->state]);
+        struct list_head *p;
+        for (p = run_queue.next; p != &run_queue; p = p->next) {
+                struct task *t = list_entry(p, struct task, run_list);
+                kprintf("  %d    %s\n", t->pid, names[t->state]);
+        }
+        local_irq_restore(flags);
+}

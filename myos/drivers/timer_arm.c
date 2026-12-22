@@ -26,8 +26,6 @@ static void timer_isr(unsigned int irq, void *data)
         (void)irq; (void)data;
         jiffies++;
         write_tval(interval);              /* 重新裝載,下一次中斷 */
-        if (jiffies % 100 == 0)            /* 每 100 tick 印一次,避免洗版 */
-                kprintf("tick! jiffies=%lu\n", jiffies);
         timer_tick();                      /* 模組 5:時間片用完就搶佔 */
 }
 
